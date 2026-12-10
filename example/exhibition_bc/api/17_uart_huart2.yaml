@@ -1,14 +1,11 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # SPDX-FileCopyrightText: 2026 https://github.com/Sterling925
-sub_address: 7
-name: gpio_out_bank_C
-description: GPIO output bank C
-type: gpio_out
-service_hash: 0x6D212AAE
-port: GPIOC
-pin_mask: 0x0001
-pins:
-  - { name: gpio_PC0, label: OTG_FS_PowerSwitchOn, pin_idx: 0 }
+sub_address: 17
+name: uart_huart2
+description: USART2
+type: uart
+service_hash: 0xEF71E046
+hal_handle: &huart2
 commands:
   - opcode: 0x00
     name: GET_SERVICE_HASH
@@ -20,22 +17,23 @@ commands:
       fields:
         - service_hash: uint32_t
   - opcode: 0x01
-    name: SET
-    description: Set GPIO pin (high)
+    name: TX
+    description: Transmit over UART
     cmd_payload:
-      bytes: 2
+      bytes: 3+
       fields:
-        - opcode: uint8_t
-        - pin_idx: uint8_t
+        - len_le16: uint16_t
+        - data: uint8_t[]
     resp_payload:
       bytes: 0
   - opcode: 0x02
-    name: CLEAR
-    description: Clear GPIO pin (low)
+    name: RX
+    description: Receive over UART
     cmd_payload:
       bytes: 2
       fields:
-        - opcode: uint8_t
-        - pin_idx: uint8_t
+        - length: uint16_t
     resp_payload:
-      bytes: 0
+      bytes: N
+      fields:
+        - data: uint8_t[]

@@ -11,7 +11,7 @@ This guide was auto-generated alongside the rest of `exhibition_rt/` and referen
 
 The Remote Terminal (RT) is a single-threaded, polling-based slave that listens on **USB_OTG_FS** as a USB CDC virtual COM port (USB FS). Once the board enumerates, the host operating system exposes the link as a standard serial device — `/dev/ttyACM*` on Linux, `COMx` on Windows — so the BC side can drive it through its normal serial transport. There is no RTOS dependency: the RT advances one step per call to `tick_rt()` and returns immediately if there is nothing to do.
 
-API fingerprint for this build: `0x002572C2`. The BC can read this back over the wire via the system handler to confirm both sides agree on the device layout.
+API fingerprint for this build: `0x4CC97AE5`. The BC can read this back over the wire via the system handler to confirm both sides agree on the device layout.
 
 Every sub-address (including the system handler) also answers a universal command, opcode `0x00` (`GET_SERVICE_HASH`), returning a per-service API hash over just that service's command vocabulary. When the global fingerprint check fails, the BC's `verify_service_hashes()` reads each sub-address's hash to pinpoint which device handler diverged.
 
@@ -23,14 +23,19 @@ Every sub-address (including the system handler) also answers a universal comman
 | 2 | ADC | `g_adc_hadc1_ch1` | MyAdc |
 | 3 | ADC | `g_adc_hadc2_ch14` | PC4 |
 | 4 | CAN | `g_can_hcan1` | CAN1 |
-| 5 | GPIO input | `g_gpio_in_bank_B` | GPIO input bank B |
-| 6 | GPIO input | `g_gpio_in_bank_D` | GPIO input bank D |
-| 7 | GPIO output | `g_gpio_out_bank_C` | GPIO output bank C |
-| 8 | GPIO output | `g_gpio_out_bank_D` | GPIO output bank D |
-| 9 | GPIO output | `g_gpio_out_bank_E` | GPIO output bank E |
-| 10 | RTC | `g_rtc` | RTC |
-| 11 | SPI | `g_spi_hspi1` | SPI1 |
-| 12 | UART | `g_uart_huart2` | USART2 |
+| 5 | DAC | `g_dac_hdac_ch1` | PA4 |
+| 6 | GPIO input | `g_gpio_in_bank_A` | GPIO input bank A |
+| 7 | GPIO input | `g_gpio_in_bank_B` | GPIO input bank B |
+| 8 | GPIO input | `g_gpio_in_bank_D` | GPIO input bank D |
+| 9 | GPIO input | `g_gpio_in_bank_E` | GPIO input bank E |
+| 10 | GPIO output | `g_gpio_out_bank_C` | GPIO output bank C |
+| 11 | GPIO output | `g_gpio_out_bank_D` | GPIO output bank D |
+| 12 | GPIO output | `g_gpio_out_bank_E` | GPIO output bank E |
+| 13 | PWM | `g_pwm_htim3_ch1` | PB4 |
+| 14 | PWM | `g_pwm_htim3_ch2` | PB5 |
+| 15 | RTC | `g_rtc` | RTC |
+| 16 | SPI | `g_spi_hspi1` | SPI1 |
+| 17 | UART | `g_uart_huart2` | USART2 |
 
 ## 3. STM32CubeMX prerequisites
 
@@ -111,7 +116,7 @@ Place the `exhibition_usb_rx(...)` call **before** `USBD_CDC_ReceivePacket(...)`
 
 ## 6. Verify the integration end-to-end
 
-Your generated devices include a GPIO output (`OTG_FS_PowerSwitchOn`, on bank sub-address 7). Use it as the smoke test:
+Your generated devices include a GPIO output (`OTG_FS_PowerSwitchOn`, on bank sub-address 10). Use it as the smoke test:
 
 1. Build and flash the firmware.
 2. On the host side, build the BC project that was generated in the sibling `exhibition_bc/` folder (`cmake --preset Debug && cmake --build --preset Debug` in that directory).

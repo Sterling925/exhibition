@@ -13,8 +13,10 @@
 #include "main.h"
 #include "adc.h"
 #include "can.h"
+#include "dac.h"
 #include "rtc.h"
 #include "spi.h"
+#include "tim.h"
 #include "usart.h"
 #include "rt/communication/scheduler.h"
 #include "rt/system/system_handler.h"
@@ -24,8 +26,10 @@
 #include "rt/transports/usb_cdc_frame_transport.h"
 #include "rt/devices/adc_handler.h"
 #include "rt/devices/can_handler.h"
+#include "rt/devices/dac_handler.h"
 #include "rt/devices/gpio_input_handler.h"
 #include "rt/devices/gpio_output_handler.h"
+#include "rt/devices/pwm_handler.h"
 #include "rt/devices/rtc_handler.h"
 #include "rt/devices/spi_handler.h"
 #include "rt/devices/uart_handler.h"
@@ -39,16 +43,21 @@ extern "C" void exhibition_usb_rx(uint8_t const* buf, uint32_t len)
 static SysTickClock g_clock;
 static FaultCounter g_fault_counter;
 static OffsetSmoother g_offset_smoother;
-static SystemHandler g_system_handler(11, g_clock, g_fault_counter, g_offset_smoother);
+static SystemHandler g_system_handler(16, g_clock, g_fault_counter, g_offset_smoother);
 
 static AdcHandler g_adc_hadc1_ch1(&hadc1, 1, g_clock);
 static AdcHandler g_adc_hadc2_ch14(&hadc2, 14, g_clock);
 static CanHandler g_can_hcan1(&hcan1, g_clock);
+static DacHandler g_dac_hdac_ch1(&hdac, DAC_CHANNEL_1, g_clock);
+static GpioInputBankHandler g_gpio_in_bank_A(GPIOA, 0x0001, g_clock);
 static GpioInputBankHandler g_gpio_in_bank_B(GPIOB, 0x4004, g_clock);
 static GpioInputBankHandler g_gpio_in_bank_D(GPIOD, 0x0C20, g_clock);
+static GpioInputBankHandler g_gpio_in_bank_E(GPIOE, 0x0002, g_clock);
 static GpioOutputBankHandler g_gpio_out_bank_C(GPIOC, 0x0001, g_clock);
 static GpioOutputBankHandler g_gpio_out_bank_D(GPIOD, 0xF010, g_clock);
 static GpioOutputBankHandler g_gpio_out_bank_E(GPIOE, 0x0008, g_clock);
+static PwmHandler g_pwm_htim3_ch1(&htim3, TIM_CHANNEL_1, g_clock);
+static PwmHandler g_pwm_htim3_ch2(&htim3, TIM_CHANNEL_2, g_clock);
 static RtcHandler g_rtc(&hrtc);
 static SpiHandler g_spi_hspi1(&hspi1, g_clock);
 static UartHandler g_uart_huart2(&huart2, g_clock);
@@ -73,11 +82,16 @@ void init_rt()
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::AdcHadc1Ch1), &g_adc_hadc1_ch1, kServiceHashAdc);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::AdcHadc2Ch14), &g_adc_hadc2_ch14, kServiceHashAdc);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::CanHcan1), &g_can_hcan1, kServiceHashCan);
+    g_rt.register_handler(static_cast<uint8_t>(SubAddress::DacHdacCh1), &g_dac_hdac_ch1, kServiceHashDac);
+    g_rt.register_handler(static_cast<uint8_t>(SubAddress::GpioInBankA), &g_gpio_in_bank_A, kServiceHashGpioIn);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::GpioInBankB), &g_gpio_in_bank_B, kServiceHashGpioIn);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::GpioInBankD), &g_gpio_in_bank_D, kServiceHashGpioIn);
+    g_rt.register_handler(static_cast<uint8_t>(SubAddress::GpioInBankE), &g_gpio_in_bank_E, kServiceHashGpioIn);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::GpioOutBankC), &g_gpio_out_bank_C, kServiceHashGpioOut);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::GpioOutBankD), &g_gpio_out_bank_D, kServiceHashGpioOut);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::GpioOutBankE), &g_gpio_out_bank_E, kServiceHashGpioOut);
+    g_rt.register_handler(static_cast<uint8_t>(SubAddress::PwmHtim3Ch1), &g_pwm_htim3_ch1, kServiceHashPwm);
+    g_rt.register_handler(static_cast<uint8_t>(SubAddress::PwmHtim3Ch2), &g_pwm_htim3_ch2, kServiceHashPwm);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::Rtc), &g_rtc, kServiceHashRtc);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::SpiHspi1), &g_spi_hspi1, kServiceHashSpi);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::UartHuart2), &g_uart_huart2, kServiceHashUart);

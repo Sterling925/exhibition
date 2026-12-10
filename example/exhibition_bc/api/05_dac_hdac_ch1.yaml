@@ -1,15 +1,13 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # SPDX-FileCopyrightText: 2026 https://github.com/Sterling925
 sub_address: 5
-name: gpio_in_bank_B
-description: GPIO input bank B
-type: gpio_in
-service_hash: 0x8997616C
-port: GPIOB
-pin_mask: 0x4004
-pins:
-  - { name: gpio_PB2, label: BOOT1, pin_idx: 2 }
-  - { name: gpio_PB14, label: PB14, pin_idx: 14 }
+name: dac_hdac_ch1
+description: PA4
+type: dac
+service_hash: 0x5BFEBA42
+hal_handle: &hdac
+channel: DAC_CHANNEL_1
+pin_id: PA4
 commands:
   - opcode: 0x00
     name: GET_SERVICE_HASH
@@ -21,12 +19,11 @@ commands:
       fields:
         - service_hash: uint32_t
   - opcode: 0x01
-    name: READ
-    description: Read GPIO pin state
+    name: SET_COUNTS
+    description: Set the DAC output (raw counts)
     cmd_payload:
       bytes: 2
       fields:
-        - opcode: uint8_t
-        - pin_idx: uint8_t
+        - counts: uint16_t
     resp_payload:
-      bytes: 1 (padded to 2)
+      bytes: 0

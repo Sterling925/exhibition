@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # SPDX-FileCopyrightText: 2026 https://github.com/Sterling925
-sub_address: 11
-name: spi_hspi1
-description: SPI1
-type: spi
-service_hash: 0xEF71E046
-hal_handle: &hspi1
+sub_address: 10
+name: gpio_out_bank_C
+description: GPIO output bank C
+type: gpio_out
+service_hash: 0x6D212AAE
+port: GPIOC
+pin_mask: 0x0001
+pins:
+  - { name: gpio_PC0, label: OTG_FS_PowerSwitchOn, pin_idx: 0 }
 commands:
   - opcode: 0x00
     name: GET_SERVICE_HASH
@@ -17,23 +20,22 @@ commands:
       fields:
         - service_hash: uint32_t
   - opcode: 0x01
-    name: TX
-    description: Transmit over SPI
-    cmd_payload:
-      bytes: 3+
-      fields:
-        - len_le16: uint16_t
-        - data: uint8_t[]
-    resp_payload:
-      bytes: 0
-  - opcode: 0x02
-    name: RX
-    description: Receive over SPI
+    name: SET
+    description: Set GPIO pin (high)
     cmd_payload:
       bytes: 2
       fields:
-        - length: uint16_t
+        - opcode: uint8_t
+        - pin_idx: uint8_t
     resp_payload:
-      bytes: N
+      bytes: 0
+  - opcode: 0x02
+    name: CLEAR
+    description: Clear GPIO pin (low)
+    cmd_payload:
+      bytes: 2
       fields:
-        - data: uint8_t[]
+        - opcode: uint8_t
+        - pin_idx: uint8_t
+    resp_payload:
+      bytes: 0

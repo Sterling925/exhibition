@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # SPDX-FileCopyrightText: 2026 https://github.com/Sterling925
-sub_address: 9
-name: i2c_hi2c1
-description: I2C1
-type: i2c
-service_hash: 0xC6B66801
-hal_handle: &hi2c1
+sub_address: 10
+name: gpio_out_bank_C
+description: GPIO output bank C
+type: gpio_out
+service_hash: 0x6D212AAE
+port: GPIOC
+pin_mask: 0x0001
+pins:
+  - { name: gpio_PC0, label: OTG_FS_PowerSwitchOn, pin_idx: 0 }
 commands:
   - opcode: 0x00
     name: GET_SERVICE_HASH
@@ -17,25 +20,22 @@ commands:
       fields:
         - service_hash: uint32_t
   - opcode: 0x01
-    name: WRITE_REG
-    description: Write an I2C device register
+    name: SET
+    description: Set GPIO pin (high)
     cmd_payload:
-      bytes: 4+
+      bytes: 2
       fields:
-        - addr7: uint8_t
-        - reg8: uint8_t
-        - len8: uint8_t
-        - data: uint8_t[]
+        - opcode: uint8_t
+        - pin_idx: uint8_t
     resp_payload:
       bytes: 0
   - opcode: 0x02
-    name: READ_REG
-    description: Read an I2C device register
+    name: CLEAR
+    description: Clear GPIO pin (low)
     cmd_payload:
-      bytes: 3
+      bytes: 2
       fields:
-        - addr7: uint8_t
-        - reg8: uint8_t
-        - len8: uint8_t
+        - opcode: uint8_t
+        - pin_idx: uint8_t
     resp_payload:
-      bytes: len
+      bytes: 0

@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # SPDX-FileCopyrightText: 2026 https://github.com/Sterling925
-sub_address: 5
-name: gpio_in_bank_D
-description: GPIO input bank D
-type: gpio_in
-service_hash: 0x8997616C
-port: GPIOD
-pin_mask: 0x0020
-pins:
-  - { name: gpio_PD5, label: OTG_FS_OverCurrent, pin_idx: 5 }
+sub_address: 13
+name: pwm_htim3_ch1
+description: PB4
+type: pwm
+service_hash: 0x38A7A790
+hal_handle: &htim3
+channel: TIM_CHANNEL_1
+pin_id: PB4
 commands:
   - opcode: 0x00
     name: GET_SERVICE_HASH
@@ -20,12 +19,11 @@ commands:
       fields:
         - service_hash: uint32_t
   - opcode: 0x01
-    name: READ
-    description: Read GPIO pin state
+    name: SET_DUTY
+    description: Set the PWM duty cycle
     cmd_payload:
       bytes: 2
       fields:
-        - opcode: uint8_t
-        - pin_idx: uint8_t
+        - duty_x100: uint16_t
     resp_payload:
-      bytes: 1 (padded to 2)
+      bytes: 0

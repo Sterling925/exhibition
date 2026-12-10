@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # SPDX-FileCopyrightText: 2026 https://github.com/Sterling925
 sub_address: 9
-name: gpio_out_bank_E
-description: GPIO output bank E
-type: gpio_out
-service_hash: 0x6D212AAE
+name: gpio_in_bank_E
+description: GPIO input bank E
+type: gpio_in
+service_hash: 0x8997616C
 port: GPIOE
-pin_mask: 0x0008
+pin_mask: 0x0002
 pins:
-  - { name: gpio_PE3, label: CS_I2C/SPI [LIS302DL_CS_I2C/SPI], pin_idx: 3 }
+  - { name: gpio_PE1, label: MEMS_INT2 [LIS302DL_INT2], pin_idx: 1 }
 commands:
   - opcode: 0x00
     name: GET_SERVICE_HASH
@@ -20,22 +20,12 @@ commands:
       fields:
         - service_hash: uint32_t
   - opcode: 0x01
-    name: SET
-    description: Set GPIO pin (high)
+    name: READ
+    description: Read GPIO pin state
     cmd_payload:
       bytes: 2
       fields:
         - opcode: uint8_t
         - pin_idx: uint8_t
     resp_payload:
-      bytes: 0
-  - opcode: 0x02
-    name: CLEAR
-    description: Clear GPIO pin (low)
-    cmd_payload:
-      bytes: 2
-      fields:
-        - opcode: uint8_t
-        - pin_idx: uint8_t
-    resp_payload:
-      bytes: 0
+      bytes: 1 (padded to 2)

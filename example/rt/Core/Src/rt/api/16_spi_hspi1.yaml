@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # SPDX-FileCopyrightText: 2026 https://github.com/Sterling925
-sub_address: 12
-name: uart_huart2
-description: USART2
-type: uart
+sub_address: 16
+name: spi_hspi1
+description: SPI1
+type: spi
 service_hash: 0xEF71E046
-hal_handle: &huart2
+hal_handle: &hspi1
 commands:
   - opcode: 0x00
     name: GET_SERVICE_HASH
@@ -18,7 +18,7 @@ commands:
         - service_hash: uint32_t
   - opcode: 0x01
     name: TX
-    description: Transmit over UART
+    description: Transmit over SPI
     cmd_payload:
       bytes: 3+
       fields:
@@ -28,7 +28,7 @@ commands:
       bytes: 0
   - opcode: 0x02
     name: RX
-    description: Receive over UART
+    description: Receive over SPI
     cmd_payload:
       bytes: 2
       fields:

@@ -8,7 +8,8 @@
 compile_error!("This file is only to be used in test build");
 
 
-use super::{parse_path, parse_str};
+use super::{parse_path, parse_str, parse_str_logged};
+use crate::gen_log::GenLog;
 
 /// t1
 ///
@@ -241,9 +242,9 @@ PA0.GPIO_Label=BATTERY_VOLTAGE
 /// t10
 ///
 /// Parse a DAC fixture covering both signal shapes: `DAC1_OUT1` (peripheral
-/// number explicit) and `DAC_OUT2` (peripheral number implicit, defaults to
-/// 1). Both should land under `id == "hdac1"`, with their channels carried
-/// through.
+/// number explicit) lands on `hdac1`, and `DAC_OUT2` (un-numbered, as on
+/// STM32F4) lands on `hdac`, matching the handle CubeMX declares for each.
+/// Channels are carried through.
 #[test]
 fn t10() {
     let ioc = "\
@@ -253,24 +254,31 @@ PA5.Signal=DAC_OUT2
     let set = parse_str(ioc).expect("parse should succeed");
 
     assert_eq!(set.dacs.len(), 2);
-    // Sorted by id then channel: both have id "hdac1", channel 1 first then 2.
-    assert_eq!(set.dacs[0].id(), "hdac1");
-    assert_eq!(set.dacs[0].channel(), 1);
+    // Sorted by id then channel: "hdac" sorts before "hdac1".
+    assert_eq!(set.dacs[0].id(), "hdac");
+    assert_eq!(set.dacs[0].channel(), 2);
     assert_eq!(set.dacs[1].id(), "hdac1");
-    assert_eq!(set.dacs[1].channel(), 2);
+    assert_eq!(set.dacs[1].channel(), 1);
 }
 
 /// t11
 ///
-/// Parse a PWM fixture: one positive channel (`TIM2_CH1`) and one
-/// complementary output (`TIM1_CH1N`). Only the positive channel produces
-/// a `Pwm`; the complementary output is silently ignored.
+/// Parse a PWM fixture in the form CubeMX writes for a channel set to a PWM
+/// mode: the pin carries the shared name `S_TIM2_CH1`, and its
+/// `SH.S_TIM2_CH1.0` entry resolves it to `TIM2_CH1` in `PWM Generation1
+/// CH1`. A complementary output (`TIM1_CH1N`) is also present. Only the
+/// positive channel produces a `Pwm`; the complementary output is ignored.
 #[test]
 fn t11() {
     let ioc = "\
-PA0.Signal=TIM2_CH1
+Mcu.IP0=TIM1
+Mcu.IP1=TIM2
+Mcu.IPNb=2
+PA0.Signal=S_TIM2_CH1
 PA0.GPIO_Label=FAN_PWM
 PB0.Signal=TIM1_CH1N
+SH.S_TIM2_CH1.0=TIM2_CH1,PWM Generation1 CH1
+SH.S_TIM2_CH1.ConfNb=1
 ";
     let set = parse_str(ioc).expect("parse should succeed");
 
@@ -830,4 +838,122 @@ PA1.Signal=UART4_RX
     assert_eq!(tx.id(), "PA0");
     assert!(bus.rx().is_some());
     assert!(bus.is_valid().is_ok());
+}
+
+/// t37
+///
+/// A shared timer channel only becomes a `Pwm` when its mode is a PWM
+/// Generation mode and its timer is enabled. `PA6` is TIM3 channel 1 in
+/// Input Capture mode; `PA7` is a TIM14 PWM channel but `TIM14` is not in
+/// the `Mcu.IP*` list. Neither yields a `Pwm`, and the generation report
+/// names the reason for each.
+#[test]
+fn t37() {
+    let ioc = "\
+Mcu.IP0=TIM3
+Mcu.IPNb=1
+PA6.Signal=S_TIM3_CH1
+PA7.Signal=S_TIM14_CH1
+SH.S_TIM3_CH1.0=TIM3_CH1,Input_Capture1_from_TI1
+SH.S_TIM3_CH1.ConfNb=1
+SH.S_TIM14_CH1.0=TIM14_CH1,PWM Generation1 CH1
+SH.S_TIM14_CH1.ConfNb=1
+";
+    let mut log = GenLog::new();
+    let set = parse_str_logged(ioc, &mut log).expect("parse should succeed");
+    assert!(set.pwms.is_empty());
+
+    let report = log.render();
+    assert!(
+        report.contains("timer mode `Input_Capture1_from_TI1`, not PWM Generation"),
+        "report should explain the non-PWM timer mode:\n{}", report,
+    );
+    assert!(
+        report.contains("`TIM14_CH1` belongs to a peripheral that is not enabled"),
+        "report should explain the disabled timer:\n{}", report,
+    );
+}
+
+/// t38
+///
+/// CubeMX writes an EXTI pin as the shared name `GPXTI<n>`, resolved to
+/// `GPIO_EXTI<n>` by its `SH.` entry. Both the dash-decorated `PA0-WKUP` and
+/// plain `PE1` become labelled GPIO inputs, and the generation report shows
+/// the resolution.
+#[test]
+fn t38() {
+    let ioc = "\
+PA0-WKUP.GPIO_Label=B1 [Blue PushButton]
+PA0-WKUP.Signal=GPXTI0
+PE1.GPIO_Label=MEMS_INT2
+PE1.Signal=GPXTI1
+SH.GPXTI0.0=GPIO_EXTI0
+SH.GPXTI0.ConfNb=1
+SH.GPXTI1.0=GPIO_EXTI1
+SH.GPXTI1.ConfNb=1
+";
+    let mut log = GenLog::new();
+    let set = parse_str_logged(ioc, &mut log).expect("parse should succeed");
+
+    assert_eq!(set.gpios.len(), 2);
+    assert_eq!(set.gpios[0].id(), "PA0");
+    assert_eq!(set.gpios[0].name(), "B1 [Blue PushButton]");
+    assert!(!set.gpios[0].output());
+    assert_eq!(set.gpios[1].id(), "PE1");
+    assert_eq!(set.gpios[1].name(), "MEMS_INT2");
+    assert!(!set.gpios[1].output());
+
+    assert!(log.render().contains("signal `GPXTI0` -> `GPIO_EXTI0`"));
+}
+
+/// t39
+///
+/// A DAC output written as the shared name `COMP_DAC1_group` (STM32F4)
+/// resolves through `SH.COMP_DAC1_group.0=DAC_OUT1,DAC_OUT1` to channel 1
+/// of the un-numbered `DAC`, whose handle is `hdac`.
+#[test]
+fn t39() {
+    let ioc = "\
+Mcu.IP0=DAC
+Mcu.IPNb=1
+PA4.Signal=COMP_DAC1_group
+SH.COMP_DAC1_group.0=DAC_OUT1,DAC_OUT1
+SH.COMP_DAC1_group.ConfNb=1
+";
+    let set = parse_str(ioc).expect("parse should succeed");
+
+    assert_eq!(set.dacs.len(), 1);
+    let dac = &set.dacs[0];
+    assert_eq!(dac.id(), "hdac");
+    assert_eq!(dac.channel(), 1);
+    assert_eq!(dac.pin().id(), "PA4");
+}
+
+/// t40
+///
+/// A shared analog pin lists every configuration it can take, enabled or
+/// not. With `DAC1` enabled, `SharedAnalog_PA5` resolves to its first usable
+/// configuration, `DAC1_OUT2`. With nothing enabled (as in `test.ioc`, see
+/// t15), the `DAC1_OUT2` configuration is rejected and the trailing
+/// `GPIO_Analog` pin mode is not turned into a digital input, so the pin
+/// yields no device at all.
+#[test]
+fn t40() {
+    let shared = "\
+PA5.Signal=SharedAnalog_PA5
+SH.SharedAnalog_PA5.0=DAC1_OUT2
+SH.SharedAnalog_PA5.1=GPIO_Analog
+SH.SharedAnalog_PA5.ConfNb=2
+";
+
+    let enabled = parse_str(&format!("Mcu.IP0=DAC1\nMcu.IPNb=1\n{}", shared))
+        .expect("parse should succeed");
+    assert_eq!(enabled.dacs.len(), 1);
+    assert_eq!(enabled.dacs[0].id(), "hdac1");
+    assert_eq!(enabled.dacs[0].channel(), 2);
+    assert!(enabled.gpios.is_empty());
+
+    let disabled = parse_str(shared).expect("parse should succeed");
+    assert!(disabled.dacs.is_empty());
+    assert!(disabled.gpios.is_empty());
 }
