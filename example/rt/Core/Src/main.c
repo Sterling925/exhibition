@@ -21,6 +21,7 @@
 #include "adc.h"
 #include "can.h"
 #include "dac.h"
+#include "iwdg.h"
 #include "rtc.h"
 #include "spi.h"
 #include "tim.h"
@@ -104,6 +105,7 @@ int main(void)
   MX_DAC_Init();
   MX_TIM3_Init();
   MX_USB_DEVICE_Init();
+  MX_IWDG_Init();
   /* USER CODE BEGIN 2 */
   init_rt();
 
