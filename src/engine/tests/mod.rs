@@ -37,7 +37,9 @@ use crate::engine::manifest::{
 use crate::engine::transport_select::{
     select_transport_with_io, TransportChoice, UsbSpeed,
 };
-use crate::engine::{build_artifacts, generate_rt};
+use crate::engine::{build_artifacts, build_artifacts_logged, generate_rt, generate_rt_logged};
+use crate::device_definitions::iwdg::Iwdg;
+use crate::gen_log::GenLog;
 use crate::ioc_parser::{DeviceSet, ProjectLayout};
 
 
@@ -75,6 +77,7 @@ fn fixture_set() -> DeviceSet {
         pwms: Vec::<Pwm>::new(),
         qspis: vec![],
         rtcs: vec![],
+        iwdg: None,
         layout: ProjectLayout::default(),
     }
 }
@@ -1793,5 +1796,200 @@ fn t47() {
         .expect("tick_rt resets when the watchdog expires");
     assert!(check > rt_tick, "the watchdog is checked after the RT has processed new traffic");
 
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+
+/// The fixture set with the example board's IWDG (prescaler 32, reload 293)
+/// enabled, plus the UART transport the fixture tests use.
+fn iwdg_fixture() -> (DeviceSet, TransportChoice) {
+    let mut devices = fixture_set();
+    devices.iwdg = Some(Iwdg::new("hiwdg".to_string(), 32, 293, 32_000));
+    let transport = TransportChoice::Uart {
+        bus_name: "USART1".to_string(),
+        hal_handle: "huart1".to_string(),
+        baud_rate: None,
+    };
+    (devices, transport)
+}
+
+
+/// Generate the RT for `devices` into a fresh temp dir, optionally with a
+/// CubeMX-style `Core/Src/main.c` whose peripheral init calls are `inits`.
+/// Returns the temp dir and the generation log.
+fn generate_with_log(
+    devices: &DeviceSet,
+    transport: &TransportChoice,
+    prefix: &str,
+    inits: Option<&str>,
+) -> (PathBuf, GenLog) {
+    let tmp = unique_tmp_dir(prefix);
+    std::fs::create_dir_all(tmp.join("Core/Src")).expect("mkdir");
+    if let Some(inits) = inits {
+        std::fs::write(
+            tmp.join("Core/Src/main.c"),
+            format!(
+                "/* USER CODE BEGIN Includes */\n/* USER CODE END Includes */\n\
+                 int main(void)\n{{\n  HAL_Init();\n{}  /* USER CODE BEGIN 2 */\n  /* USER CODE END 2 */\n\
+                 \x20\x20while (1)\n  {{\n    /* USER CODE BEGIN 3 */\n    /* USER CODE END 3 */\n  }}\n}}\n",
+                inits,
+            ),
+        )
+        .expect("write main.c");
+    }
+    let mut log = GenLog::new();
+    let art = build_artifacts_logged(devices, transport, &mut log).expect("build_artifacts");
+    generate_rt_logged(&art, transport, &tmp, &mut log).expect("generate_rt");
+    (tmp, log)
+}
+
+
+/// t48
+///
+/// With the IWDG enabled in the `.ioc`, the registry includes CubeMX's
+/// `iwdg.h`, `init_rt()` first freezes the IWDG under a debugger (guarded for
+/// the family-specific macro name) and last refreshes it, and `tick_rt()`
+/// refreshes it before anything else. The guide gets the IWDG section with
+/// this configuration's figures, and the report records the decision.
+#[test]
+fn t48() {
+    let (devices, transport) = iwdg_fixture();
+    let (tmp, log) = generate_with_log(&devices, &transport, "exhibition_engine_t48", None);
+
+    let registry = std::fs::read_to_string(tmp.join(SRC_DIR_REL).join("device_registry.cpp")).unwrap();
+    assert!(registry.contains("#include \"iwdg.h\"\n"), "CubeMX header for hiwdg:\n{}", registry);
+
+    let init_start = registry.find("void init_rt()\n{\n").expect("init_rt defined");
+    let init = &registry[init_start..registry[init_start..].find("\n}\n").unwrap() + init_start];
+    let body = &init["void init_rt()\n{\n".len()..];
+    assert!(
+        body.starts_with(
+            "    // Independent watchdog (enabled in the .ioc): hold it while a debugger\n\
+             \x20   // halts the core, so stopping at a breakpoint does not reset the board.\n\
+             #if defined(__HAL_DBGMCU_FREEZE_IWDG)\n\
+             \x20   __HAL_DBGMCU_FREEZE_IWDG();\n\
+             #elif defined(__HAL_DBGMCU_FREEZE_IWDG1)\n\
+             \x20   __HAL_DBGMCU_FREEZE_IWDG1();\n\
+             #endif\n"),
+        "init_rt starts by freezing the IWDG under a debugger:\n{}", init,
+    );
+    let user_init = init.find("rt_user_init(g_rt);").expect("user hook");
+    let init_refresh = init.find("HAL_IWDG_Refresh(&hiwdg);").expect("init_rt refreshes");
+    assert!(init_refresh > user_init, "init_rt refreshes last, after the user hook:\n{}", init);
+
+    let tick = &registry[registry.find("void tick_rt()\n{\n").expect("tick_rt defined")..];
+    let tick_refresh = tick.find("    HAL_IWDG_Refresh(&hiwdg);\n").expect("tick_rt refreshes");
+    let rt_tick = tick.find("    g_rt.tick();\n").unwrap();
+    assert!(tick_refresh < rt_tick, "tick_rt refreshes before ticking the RT:\n{}", tick);
+    assert_eq!(registry.matches("HAL_IWDG_Refresh(").count(), 2, "exactly two refreshes");
+
+    let guide = std::fs::read_to_string(tmp.join(SRC_DIR_REL).join("INTEGRATION_GUIDE.md")).unwrap();
+    assert!(guide.contains("### Independent watchdog (IWDG)"), "guide section");
+    assert!(guide.contains("(`hiwdg`, prescaler 32, reload 293)"), "guide settings");
+    assert!(guide.contains("about **294 ms**"), "guide nominal timeout");
+    assert!(guide.contains("between 200 and 553 ms"), "guide LSI range");
+    assert!(guide.contains("the independent watchdog below covers that."), "comms paragraph points at it");
+    assert!(!guide.contains("Enable the IWDG in CubeMX"), "no enable hint when enabled");
+
+    let report = log.render();
+    assert!(report.contains("IWDG `hiwdg` enabled in the .ioc (prescaler 32, reload 293, 294 ms"),
+            "report:\n{}", report);
+    assert!(report.contains("main.c not found: could not check where MX_IWDG_Init() starts the IWDG"),
+            "report:\n{}", report);
+    assert!(log.warnings().is_empty(), "no warnings: {:?}", log.warnings());
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+
+/// t49
+///
+/// Without the IWDG in the `.ioc`, nothing watchdog-related is generated:
+/// the registry never mentions it, the guide has no IWDG section (only the
+/// hint to enable it), and the report says why.
+#[test]
+fn t49() {
+    let (mut devices, transport) = iwdg_fixture();
+    devices.iwdg = None;
+    let (tmp, log) = generate_with_log(&devices, &transport, "exhibition_engine_t49", None);
+
+    let registry = std::fs::read_to_string(tmp.join(SRC_DIR_REL).join("device_registry.cpp")).unwrap();
+    assert!(!registry.to_ascii_lowercase().contains("iwdg"), "no IWDG code:\n{}", registry);
+
+    let guide = std::fs::read_to_string(tmp.join(SRC_DIR_REL).join("INTEGRATION_GUIDE.md")).unwrap();
+    assert!(!guide.contains("### Independent watchdog"), "no IWDG section");
+    assert!(guide.contains("Enable the IWDG in CubeMX and rerun"), "enable hint");
+
+    let report = log.render();
+    assert!(report.contains("IWDG not enabled in the .ioc: no watchdog refresh generated"),
+            "report:\n{}", report);
+    assert!(log.warnings().is_empty());
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+
+/// t50
+///
+/// The IWDG adds nothing to the wire API: enabling it leaves the
+/// sub-addresses, manifests, and fingerprint unchanged, so one BC works with
+/// an RT built either way.
+#[test]
+fn t50() {
+    let (with, transport) = iwdg_fixture();
+    let mut without = fixture_set();
+    without.iwdg = None;
+    let a = build_artifacts(&with, &transport).unwrap();
+    let b = build_artifacts(&without, &transport).unwrap();
+    assert_eq!(a.fingerprint, b.fingerprint);
+    assert_eq!(a.slots.len(), b.slots.len());
+    let names = |art: &crate::engine::GeneratedArtifacts| -> Vec<(String, String)> {
+        art.manifest_files.iter().map(|f| (f.file_name.clone(), f.content.clone())).collect()
+    };
+    assert_eq!(names(&a), names(&b));
+    assert!(a.iwdg.is_some() && b.iwdg.is_none());
+}
+
+
+/// t51
+///
+/// The generator checks where `main.c` starts the IWDG: last is recorded as a
+/// decision; other inits after it, or no call at all, become warnings that
+/// name the offending calls. A nominal timeout under 100 ms also warns.
+#[test]
+fn t51() {
+    let (devices, transport) = iwdg_fixture();
+
+    let (tmp, log) = generate_with_log(&devices, &transport, "exhibition_engine_t51a",
+        Some("  MX_GPIO_Init();\n  MX_RTC_Init();\n  MX_IWDG_Init();\n"));
+    assert!(log.warnings().is_empty(), "{:?}", log.warnings());
+    assert!(log.render().contains("starts the IWDG last: MX_IWDG_Init() follows every other MX_*_Init() call"));
+    // The ordinary main.c wiring still happened.
+    let main_c = std::fs::read_to_string(tmp.join("Core/Src/main.c")).unwrap();
+    assert!(main_c.contains("tick_rt();"));
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    let (tmp, log) = generate_with_log(&devices, &transport, "exhibition_engine_t51b",
+        Some("  MX_GPIO_Init();\n  MX_IWDG_Init();\n  MX_RTC_Init();\n  MX_USB_DEVICE_Init();\n"));
+    assert_eq!(log.warnings().len(), 1, "{:?}", log.warnings());
+    let w = &log.warnings()[0];
+    assert!(w.contains("calls MX_IWDG_Init() before MX_RTC_Init(), MX_USB_DEVICE_Init()"), "{}", w);
+    assert!(w.contains("move MX_IWDG_Init to the bottom of the init list"), "{}", w);
+    assert!(log.render().contains("## Warnings"), "warning heads the report");
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    let (tmp, log) = generate_with_log(&devices, &transport, "exhibition_engine_t51c",
+        Some("  MX_GPIO_Init();\n  MX_RTC_Init();\n"));
+    assert_eq!(log.warnings().len(), 1, "{:?}", log.warnings());
+    assert!(log.warnings()[0].contains("never calls MX_IWDG_Init(), so the watchdog never starts"));
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    // 32 * 64 / 32 kHz = 64 ms nominal: below the 100 ms floor.
+    let (mut short, _) = iwdg_fixture();
+    short.iwdg = Some(Iwdg::new("hiwdg".to_string(), 32, 63, 32_000));
+    let (tmp, log) = generate_with_log(&short, &transport, "exhibition_engine_t51d",
+        Some("  MX_GPIO_Init();\n  MX_IWDG_Init();\n"));
+    assert_eq!(log.warnings().len(), 1, "{:?}", log.warnings());
+    assert!(log.warnings()[0].contains("IWDG timeout is only 64 ms nominal"), "{}", log.warnings()[0]);
     let _ = std::fs::remove_dir_all(&tmp);
 }

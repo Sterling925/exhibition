@@ -9,7 +9,9 @@ compile_error!("This file is only to be used in test build");
 
 use std::path::PathBuf;
 
-use crate::engine::main_patch::{integrate_rt, patch_main_file, LineStatus};
+use crate::engine::main_patch::{
+    integrate_rt, iwdg_init_order, patch_main_file, IwdgInitOrder, LineStatus,
+};
 use crate::ioc_parser::ProjectLayout;
 
 
@@ -205,4 +207,49 @@ fn t7() {
     assert!(on_disk.contains("#include \"rt/device_registry.h\""));
 
     std::fs::remove_dir_all(&root).ok();
+}
+
+
+/// t8
+///
+/// `iwdg_init_order` finds the IWDG init among the `MX_*_Init()` calls of a
+/// CubeMX `main.c`: last, followed by other inits (listed in call order), or
+/// missing. Prototypes, definitions, and other calls are not counted.
+#[test]
+fn t8() {
+    let main_c = |calls: &str| format!(
+        "static void MX_GPIO_Init(void);\n\
+         void MX_IWDG_Init(void);\n\
+         int main(void)\n{{\n  HAL_Init();\n  SystemClock_Config();\n{}  /* USER CODE BEGIN 2 */\n\
+         \x20\x20init_rt();\n}}\n\
+         static void MX_GPIO_Init(void)\n{{\n}}\n",
+        calls,
+    );
+
+    let last = main_c("  MX_GPIO_Init();\n  MX_RTC_Init();\n  MX_USB_DEVICE_Init();\n  MX_IWDG_Init();\n");
+    assert_eq!(iwdg_init_order(&last, "MX_IWDG_Init"), IwdgInitOrder::Last);
+
+    let early = main_c("  MX_GPIO_Init();\n  MX_IWDG_Init();\n  MX_RTC_Init();\n  MX_USB_DEVICE_Init();\n");
+    assert_eq!(
+        iwdg_init_order(&early, "MX_IWDG_Init"),
+        IwdgInitOrder::FollowedBy(vec!["MX_RTC_Init".to_string(), "MX_USB_DEVICE_Init".to_string()]),
+    );
+
+    let missing = main_c("  MX_GPIO_Init();\n  MX_RTC_Init();\n");
+    assert_eq!(iwdg_init_order(&missing, "MX_IWDG_Init"), IwdgInitOrder::Missing);
+
+    // CRLF line endings and a numbered watchdog init work too.
+    let crlf = "  MX_GPIO_Init();\r\n  MX_IWDG1_Init();\r\n";
+    assert_eq!(iwdg_init_order(crlf, "MX_IWDG1_Init"), IwdgInitOrder::Last);
+}
+
+/// t9
+///
+/// The example board project's `main.c` starts the IWDG after every other
+/// peripheral.
+#[test]
+fn t9() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("example/rt/Core/Src/main.c");
+    let source = std::fs::read_to_string(&path).expect("read example main.c");
+    assert_eq!(iwdg_init_order(&source, "MX_IWDG_Init"), IwdgInitOrder::Last);
 }

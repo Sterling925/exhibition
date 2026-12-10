@@ -7,6 +7,7 @@
 
 #include "host/delay.h"
 #include "host/std_steady_clock.h"
+#include "rt_reconnect.h"
 
 
 namespace {
@@ -16,8 +17,6 @@ constexpr uint32_t kKickPeriodMs       = 50u;
 constexpr uint32_t kKickPhaseMs        = 2000u;
 constexpr uint32_t kSilenceMs          = 1000u;
 constexpr uint32_t kReconnectTimeoutMs = 10000u;
-constexpr uint32_t kReconnectPollMs    = 100u;
-constexpr uint32_t kFingerprintTries   = 5u;
 constexpr uint32_t kPd10Reads          = 500u;
 constexpr uint32_t kHalfDuty           = 5000u;   // 50.00%
 
@@ -126,43 +125,6 @@ Status phase_disabled(RtClient& client)
 }
 
 
-/// @brief Close the port and reopen it once the RT has re-enumerated, then
-///        confirm the fingerprint. Gives up @p timeout_ms after @p start_ms
-///        (both on @p host).
-Status reconnect(RtClient& client, SerialFrameTransport& serial,
-                 char const* dev, uint32_t baud,
-                 const StdSteadyClock& host, uint32_t start_ms, uint32_t timeout_ms)
-{
-    serial.close();
-    bool reopened = false;
-    while (host.now_ms() - start_ms < timeout_ms) {
-        if (serial.open(dev, baud)) {
-            reopened = true;
-            break;
-        }
-        delay(kReconnectPollMs);
-    }
-    if (!reopened) {
-        std::printf("  3. FAILED: %s did not come back within %u ms\n",
-                    dev, static_cast<unsigned>(timeout_ms));
-        return Status::TransportError;
-    }
-
-    Status s = Status::Timeout;
-    for (uint32_t i = 0u; i < kFingerprintTries && s != Status::Ok; ++i) {
-        if (i > 0u) {
-            delay(kReconnectPollMs);
-        }
-        s = client.verify_fingerprint();
-    }
-    if (s != Status::Ok) {
-        std::printf("  3. FAILED: fingerprint check after reconnecting: %s\n",
-                    status_to_string(s));
-    }
-    return s;
-}
-
-
 /// @brief Phase 3: run the PWM, arm, go silent. The RT must reset and come
 ///        back with the PWM stopped.
 Status phase_silent(RtClient& client, SerialFrameTransport& serial,
@@ -199,8 +161,8 @@ Status phase_silent(RtClient& client, SerialFrameTransport& serial,
     std::printf("     armed %u ms, silent for %u ms; reconnecting to %s...\n",
                 static_cast<unsigned>(kLimitMs), static_cast<unsigned>(kSilenceMs), dev);
 
-    s = reconnect(client, serial, dev, baud, host, silent_from,
-                  kSilenceMs + kReconnectTimeoutMs);
+    s = rt_reconnect(client, serial, dev, baud, host, silent_from,
+                     kSilenceMs + kReconnectTimeoutMs, "  3.");
     if (s != Status::Ok) {
         return s;
     }

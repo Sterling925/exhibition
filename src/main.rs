@@ -109,6 +109,16 @@ fn run() -> Result<(), String> {
     print_main_wiring_step(&patch);
     println!("  3. Drive the RT from a BC connected to the selected transport.");
 
+    // Things the user should act on (e.g. an IWDG started too early). They
+    // also head the generation report, but are easy to miss there.
+    if !log.warnings().is_empty() {
+        println!("\nWARNINGS (also at the top of {}):",
+                 src_subdir.join("api/generation_report.md").display());
+        for warning in log.warnings() {
+            println!("  - {}", warning);
+        }
+    }
+
     if prompt_yes_no("\nAlso generate the BC (host) project? [Y/n]: ")? {
         let bc_path = prompt_for_path("Path to the BC project output root: ")?;
         engine::generate_bc(&art, &transport, &bc_path)?;

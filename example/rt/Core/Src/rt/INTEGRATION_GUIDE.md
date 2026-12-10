@@ -97,7 +97,22 @@ int main(void)
 
 Call `tick_rt()` as often as you can afford. It is non-blocking and returns immediately when the transport has no pending bytes; long stretches between calls translate directly into request latency on the bus.
 
-`tick_rt()` also carries out the two RT-initiated resets: the BC's `soft_reset()`, and the communication watchdog. Once the BC calls `comms_watchdog_enable(limit_ms)`, it must send some command at least once every `limit_ms`; if it goes silent for longer (process ended, cable pulled), `tick_rt()` calls `HAL_NVIC_SystemReset()` so every peripheral returns to its power-on / `.ioc` default state instead of holding the last commanded one. `comms_watchdog_disable()` ends the requirement, and a reset always comes back with the watchdog disabled. The check only runs inside `tick_rt()`, so it cannot catch a main loop or handler that hangs; that needs a hardware watchdog.
+`tick_rt()` also carries out the two RT-initiated resets: the BC's `soft_reset()`, and the communication watchdog. Once the BC calls `comms_watchdog_enable(limit_ms)`, it must send some command at least once every `limit_ms`; if it goes silent for longer (process ended, cable pulled), `tick_rt()` calls `HAL_NVIC_SystemReset()` so every peripheral returns to its power-on / `.ioc` default state instead of holding the last commanded one. `comms_watchdog_disable()` ends the requirement, and a reset always comes back with the watchdog disabled. The check only runs inside `tick_rt()`, so it cannot catch a main loop or handler that hangs; the independent watchdog below covers that.
+
+### Independent watchdog (IWDG)
+
+The `.ioc` enables the IWDG (`hiwdg`, prescaler 32, reload 293), so it times out after about **294 ms** at the nominal 32000 Hz LSI. CubeMX's `MX_IWDG_Init()` starts it during boot; the generated code keeps it fed:
+
+- `init_rt()` freezes it while a debugger halts the core, so stopping at a breakpoint does not reset the board, and refreshes it once so the main loop starts with a full window.
+- `tick_rt()` refreshes it on every call. If the main loop stops calling `tick_rt()` (an endless loop, a HardFault, `Error_Handler()`), the refresh stops and the IWDG resets the MCU, returning every peripheral to its power-on / `.ioc` default state.
+
+This places three rules on your code:
+
+1. **Keep every gap between `tick_rt()` calls well under the timeout.** The LSI is an RC oscillator with a wide tolerance; on the STM32F4 it runs anywhere from 17 to 47 kHz, which puts this configuration's real timeout between 200 and 553 ms (check your datasheet for other families). Plan around the short end. The RT itself blocks for at most one handler call per tick, and the UART and SPI handlers wait up to 50 ms.
+2. **Start it last.** Once started, the IWDG cannot be stopped except by a reset. Keep `MX_IWDG_Init` at the bottom of CubeMX's init list (Project Manager > Advanced Settings) so slow inits, such as an RTC waiting for its LSE crystal, do not count against the first window. Exhibition checks `main.c` for this and warns in `api/generation_report.md`.
+3. **Refresh it during your own long operations.** If your code runs something longer than the timeout between `tick_rt()` calls (a flash erase, a slow bus transfer), call `HAL_IWDG_Refresh(&hiwdg)` during it.
+
+The IWDG and the communication watchdog are independent: the IWDG resets the MCU when the RT itself stops running, the communication watchdog when the BC stops talking. The IWDG is refreshed whether or not the BC is connected.
 
 ## 5a. Install the USB CDC receive hook
 

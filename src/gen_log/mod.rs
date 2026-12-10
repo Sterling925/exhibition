@@ -21,6 +21,10 @@
 //! 4. **Code-generation decisions** — the transport branch, the device
 //!    handlers emitted, and the final API fingerprint.
 //!
+//! Anything the user should act on is also recorded as a **warning**: the
+//! report lists warnings first (and only when there are any), and the CLI
+//! prints them at the end of the run.
+//!
 //! A [`disabled`](GenLog::disabled) logger drops every message and writes
 //! nothing; the non-logging public entry points in the parser and engine pass
 //! one so existing callers and tests are unaffected.
@@ -41,6 +45,7 @@ pub struct GenLog {
     enabled_devices: Vec<String>,
     ignored: Vec<String>,
     codegen: Vec<String>,
+    warnings: Vec<String>,
     fingerprint: Option<u32>,
 }
 
@@ -53,6 +58,7 @@ impl GenLog {
             enabled_devices: Vec::new(),
             ignored: Vec::new(),
             codegen: Vec::new(),
+            warnings: Vec::new(),
             fingerprint: None,
         }
     }
@@ -70,6 +76,7 @@ impl GenLog {
             enabled_devices: Vec::new(),
             ignored: Vec::new(),
             codegen: Vec::new(),
+            warnings: Vec::new(),
             fingerprint: None,
         }
     }
@@ -120,6 +127,21 @@ impl GenLog {
         }
     }
 
+    /// Record something the user should act on (a configuration that will
+    /// misbehave at run time, say). Warnings head the report and are printed
+    /// by the CLI.
+    pub fn warning(&mut self, line: impl Into<String>) {
+        if self.enabled {
+            self.warnings.push(line.into());
+        }
+    }
+
+    /// The warnings recorded so far, in order. Always empty for a
+    /// [`disabled`](GenLog::disabled) logger.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
     /// Record the final API fingerprint value.
     pub fn set_fingerprint(&mut self, fingerprint: u32) {
         if self.enabled {
@@ -137,6 +159,11 @@ impl GenLog {
             env!("CARGO_PKG_VERSION"),
         ));
 
+        // Only rendered when there is something to act on, so a clean run's
+        // report has no empty Warnings heading.
+        if !self.warnings.is_empty() {
+            render_section(&mut out, "Warnings", &self.warnings);
+        }
         render_section(&mut out, "Source", &self.source);
         render_section(&mut out, "Devices enabled (and why)", &self.enabled_devices);
         render_section(&mut out, "Signals ignored / buses dropped", &self.ignored);

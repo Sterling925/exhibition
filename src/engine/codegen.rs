@@ -17,7 +17,8 @@
 //!     the YAML manifest.
 //!   - Emitting `device_registry.{h,cpp}` that instantiates every device
 //!     handler, registers it with a [`RemoteTerminal`], and exposes the
-//!     `init_rt()` / `tick_rt()` entry points.
+//!     `init_rt()` / `tick_rt()` entry points. When the `.ioc` enables the
+//!     independent watchdog, those entry points also keep it refreshed.
 //!   - Emitting the `command_ids.h` (per-kind command opcode enums) and
 //!     `sub_addresses.h` (`SubAddress` enum) headers.
 //!   - Writing the generated per-sub-address `api/` manifest set.
@@ -25,13 +26,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::device_definitions::iwdg::Iwdg;
 use crate::engine::addresses::{DeviceKind, DeviceSlot};
 use crate::engine::autogen_content::{
     device_handler_files, StaticFile, STATIC_FILES, UART_TRANSPORT_FILES,
     USB_CDC_TRANSPORT_FILES,
 };
 use crate::engine::commands;
-use crate::engine::main_patch::{self, LineStatus, PatchReport};
+use crate::engine::main_patch::{self, IwdgInitOrder, LineStatus, PatchReport};
 use crate::engine::manifest::ManifestFile;
 use crate::engine::transport_select::TransportChoice;
 use crate::gen_log::GenLog;
@@ -112,9 +114,10 @@ pub fn write_project(
     manifest_files: &[ManifestFile],
     fingerprint: u32,
     layout: &ProjectLayout,
+    iwdg: Option<&Iwdg>,
 ) -> Result<(), String> {
     write_project_logged(
-        out_root, slots, transport, manifest_files, fingerprint, layout,
+        out_root, slots, transport, manifest_files, fingerprint, layout, iwdg,
         &mut GenLog::disabled(),
     )
     .map(|_| ())
@@ -131,6 +134,11 @@ pub fn write_project(
 /// found, or `None` when neither exists (the caller then prints the manual
 /// integration steps). A failure to patch is logged as a warning and does not
 /// abort generation — the generated tree is still complete.
+///
+/// `iwdg` is the independent watchdog when the `.ioc` enables it: the
+/// registry then refreshes it, the guide documents it, and `main.c` is
+/// checked for where it starts. `None` generates no watchdog code at all.
+#[allow(clippy::too_many_arguments)]
 pub fn write_project_logged(
     out_root: &Path,
     slots: &[DeviceSlot],
@@ -138,6 +146,7 @@ pub fn write_project_logged(
     manifest_files: &[ManifestFile],
     fingerprint: u32,
     layout: &ProjectLayout,
+    iwdg: Option<&Iwdg>,
     log: &mut GenLog,
 ) -> Result<Option<(PathBuf, PatchReport)>, String> {
     let inc_root = out_root.join(INC_DIR_REL);
@@ -190,7 +199,7 @@ pub fn write_project_logged(
     write_text(&inc_root.join("device_registry.h"),
                &render_registry_header())?;
     write_text(&src_root.join("device_registry.cpp"),
-               &render_registry_source(slots, transport))?;
+               &render_registry_source(slots, transport, iwdg))?;
     log.decision(format!(
         "generated glue: api_fingerprint.h (0x{:08x}), command_ids.h, service_hashes.h, \
          sub_addresses.h, device_registry.{{h,cpp}} for {} sub-address slot(s)",
@@ -205,7 +214,8 @@ pub fn write_project_logged(
     }
 
     write_text(&src_root.join("INTEGRATION_GUIDE.md"),
-               &render_integration_guide(slots, transport, fingerprint, layout))?;
+               &render_integration_guide(slots, transport, fingerprint, layout, iwdg))?;
+    log_iwdg(log, iwdg);
 
     // Auto-wire the RT into the user's CubeMX main.c (include + init_rt() +
     // tick_rt()), confined to USER CODE regions. Never fatal: a missing file or
@@ -232,6 +242,10 @@ pub fn write_project_logged(
             None
         }
     };
+
+    if let Some(iwdg) = iwdg {
+        check_iwdg_init_order(log, iwdg, patch.as_ref().map(|(path, _)| path.as_path()));
+    }
 
     // Write the generation report last, next to the YAML manifests, so it is
     // the authoritative trace of everything decided above.
@@ -267,6 +281,92 @@ fn log_patch(log: &mut GenLog, path: &Path, report: &PatchReport) {
 /// its embedded `#include` directives so they match the new on-disk
 /// layout. The template source on disk is shared with the BC project, so
 /// the rewrite happens only here on the way out.
+/// Shortest nominal IWDG timeout that does not draw a warning. The RT itself
+/// can block for one handler call per `tick_rt()` (the UART and SPI handlers
+/// wait up to 50 ms), and the LSI's fast end can cut the real timeout to about
+/// two thirds of nominal on the STM32F4, so anything shorter leaves little or
+/// no margin.
+pub const IWDG_MIN_SAFE_TIMEOUT_MS: u32 = 100;
+
+
+/// Record into `log` whether watchdog code was generated, and warn about a
+/// timeout too short to survive the RT's own worst-case tick.
+fn log_iwdg(log: &mut GenLog, iwdg: Option<&Iwdg>) {
+    let Some(iwdg) = iwdg else {
+        log.decision(
+            "IWDG not enabled in the .ioc: no watchdog refresh generated \
+             (enable it in CubeMX to recover from a hung main loop)",
+        );
+        return;
+    };
+    let nominal = iwdg.nominal_timeout_ms();
+    log.decision(format!(
+        "IWDG `{}` enabled in the .ioc (prescaler {}, reload {}, {} ms at the nominal \
+         {} Hz LSI): init_rt() freezes it under a debugger and refreshes it, and \
+         tick_rt() refreshes it on every call",
+        iwdg.id(), iwdg.prescaler(), iwdg.reload(), nominal, iwdg.lsi_hz(),
+    ));
+    if nominal < IWDG_MIN_SAFE_TIMEOUT_MS {
+        log.warning(format!(
+            "IWDG timeout is only {} ms nominal. The LSI's fast end shortens it further \
+             (to about two thirds on the STM32F4), which can be less than one tick_rt() \
+             that waits on a UART or SPI handler (up to 50 ms). Raise the prescaler or \
+             reload in CubeMX to keep it at {} ms or more.",
+            nominal, IWDG_MIN_SAFE_TIMEOUT_MS,
+        ));
+    }
+}
+
+
+/// Check where the user's `main.c` starts the IWDG and warn when it never
+/// does, or when other peripheral inits run after it (they then count against
+/// the first timeout window, before `tick_rt()` can refresh it). `main_path`
+/// is the file [`main_patch::patch_main_file`] found, if any.
+fn check_iwdg_init_order(log: &mut GenLog, iwdg: &Iwdg, main_path: Option<&Path>) {
+    let init_fn = iwdg.init_fn();
+    let Some(path) = main_path else {
+        log.decision(format!(
+            "main.c not found: could not check where {}() starts the IWDG",
+            init_fn,
+        ));
+        return;
+    };
+    let source = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) => {
+            log.decision(format!(
+                "could not read '{}' ({}) to check where {}() starts the IWDG",
+                path.display(), e, init_fn,
+            ));
+            return;
+        }
+    };
+    match main_patch::iwdg_init_order(&source, &init_fn) {
+        IwdgInitOrder::Last => log.decision(format!(
+            "{} starts the IWDG last: {}() follows every other MX_*_Init() call",
+            path.display(), init_fn,
+        )),
+        IwdgInitOrder::Missing => log.warning(format!(
+            "The .ioc enables the IWDG but {} never calls {}(), so the watchdog never \
+             starts. In CubeMX (Project Manager > Advanced Settings), untick \
+             \"Do Not Generate Function Call\" for {}.",
+            path.display(), init_fn, init_fn,
+        )),
+        IwdgInitOrder::FollowedBy(later) => log.warning(format!(
+            "{} calls {}() before {}. The IWDG is already counting while they run, and \
+             if they take longer than its timeout ({} ms nominal) the MCU resets before \
+             tick_rt() ever refreshes it. In CubeMX (Project Manager > Advanced \
+             Settings), move {} to the bottom of the init list.",
+            path.display(),
+            init_fn,
+            later.iter().map(|f| format!("{}()", f)).collect::<Vec<_>>().join(", "),
+            iwdg.nominal_timeout_ms(),
+            init_fn,
+        )),
+    }
+}
+
+
 fn write_static_file(
     inc_root: &Path,
     src_root: &Path,
@@ -496,7 +596,11 @@ fn render_registry_header() -> String {
 }
 
 
-fn render_registry_source(slots: &[DeviceSlot], transport: &TransportChoice) -> String {
+fn render_registry_source(
+    slots: &[DeviceSlot],
+    transport: &TransportChoice,
+    iwdg: Option<&Iwdg>,
+) -> String {
     let mut s = String::new();
     s.push_str(crate::engine::SPDX_CPP_HEADER);
     s.push_str("/// @file device_registry.cpp\n");
@@ -511,7 +615,7 @@ fn render_registry_source(slots: &[DeviceSlot], transport: &TransportChoice) -> 
     s.push_str("#include \"main.h\"\n");
     // CubeMX peripheral headers that declare the HAL handles instantiated
     // below (`&hi2c1`, `&huart3`, …). `main.h` does not pull these in.
-    for header in hal_peripheral_headers(slots, transport) {
+    for header in hal_peripheral_headers(slots, transport, iwdg) {
         s.push_str(&format!("#include \"{}\"\n", header));
     }
     s.push_str("#include \"rt/communication/scheduler.h\"\n");
@@ -590,6 +694,18 @@ fn render_registry_source(slots: &[DeviceSlot], transport: &TransportChoice) -> 
     s.push_str("}\n");
     s.push('\n');
     s.push_str("void init_rt()\n{\n");
+    if iwdg.is_some() {
+        // Without this, halting at a breakpoint lets the IWDG run out and reset
+        // the board under the debugger. The macro is named per family (`_IWDG1`
+        // on parts that number their watchdogs), hence the guard.
+        s.push_str("    // Independent watchdog (enabled in the .ioc): hold it while a debugger\n");
+        s.push_str("    // halts the core, so stopping at a breakpoint does not reset the board.\n");
+        s.push_str("#if defined(__HAL_DBGMCU_FREEZE_IWDG)\n");
+        s.push_str("    __HAL_DBGMCU_FREEZE_IWDG();\n");
+        s.push_str("#elif defined(__HAL_DBGMCU_FREEZE_IWDG1)\n");
+        s.push_str("    __HAL_DBGMCU_FREEZE_IWDG1();\n");
+        s.push_str("#endif\n");
+    }
     // Cold-start invariant: SystemCoreClock must reflect the post-PLL frequency before the
     // clock latches its nominal SysTick reload. SystemClock_Config() already updates it, but
     // refresh it defensively here so the reload is provably SystemCoreClock/1000 (168000 on
@@ -618,9 +734,20 @@ fn render_registry_source(slots: &[DeviceSlot], transport: &TransportChoice) -> 
     }
     s.push_str("    // Let user code register its own handlers (no-op unless defined).\n");
     s.push_str("    rt_user_init(g_rt);\n");
+    if let Some(iwdg) = iwdg {
+        s.push_str("    // Restart the IWDG window so the main loop gets a full timeout before\n");
+        s.push_str("    // its first tick_rt().\n");
+        s.push_str(&format!("    HAL_IWDG_Refresh(&{});\n", iwdg.id()));
+    }
     s.push_str("}\n");
     s.push('\n');
     s.push_str("void tick_rt()\n{\n");
+    if let Some(iwdg) = iwdg {
+        s.push_str("    // Independent watchdog: refreshed once per pass. A main loop that stops\n");
+        s.push_str("    // calling tick_rt() (endless loop, HardFault, Error_Handler) stops the\n");
+        s.push_str("    // refresh, and the IWDG resets the MCU.\n");
+        s.push_str(&format!("    HAL_IWDG_Refresh(&{});\n", iwdg.id()));
+    }
     s.push_str("    g_rt.tick();\n");
     s.push_str("    if (g_system_handler.reset_pending()) {\n");
     s.push_str("        HAL_Delay(10);\n");
@@ -653,8 +780,13 @@ fn kinds_used(slots: &[DeviceSlot]) -> Vec<DeviceKind> {
 /// handles `device_registry.cpp` instantiates. Without them the registry's
 /// `&hi2c1` / `&huart3` references are undeclared and the file will not
 /// compile. Derived from the device kinds in use plus the transport's own
-/// peripheral. Sorted and de-duplicated for deterministic output.
-fn hal_peripheral_headers(slots: &[DeviceSlot], transport: &TransportChoice) -> Vec<String> {
+/// peripheral and the IWDG (whose `hiwdg` the registry refreshes). Sorted and
+/// de-duplicated for deterministic output.
+fn hal_peripheral_headers(
+    slots: &[DeviceSlot],
+    transport: &TransportChoice,
+    iwdg: Option<&Iwdg>,
+) -> Vec<String> {
     let mut headers: Vec<String> = slots
         .iter()
         .filter_map(hal_header_for_slot)
@@ -663,6 +795,9 @@ fn hal_peripheral_headers(slots: &[DeviceSlot], transport: &TransportChoice) -> 
     // A UART transport references its own `&huartN` handle in the registry.
     if let TransportChoice::Uart { .. } = transport {
         headers.push("usart.h".to_string());
+    }
+    if iwdg.is_some() {
+        headers.push("iwdg.h".to_string());
     }
     headers.sort();
     headers.dedup();
@@ -716,6 +851,79 @@ fn handler_header_filename(kind: DeviceKind) -> &'static str {
 }
 
 
+/// The STM32F4 datasheet's LSI range, quoted in the guide to show how far the
+/// real IWDG timeout can move from nominal. Other families differ (see the
+/// datasheet), so the guide scopes these figures to the F4.
+const F4_LSI_MIN_HZ: u32 = 17_000;
+const F4_LSI_MAX_HZ: u32 = 47_000;
+
+
+/// Append the INTEGRATION_GUIDE subsection describing the generated IWDG
+/// refresh and the rules it places on the user's main loop.
+fn render_iwdg_guide_section(s: &mut String, iwdg: &Iwdg) {
+    let h = iwdg.id();
+    s.push_str("### Independent watchdog (IWDG)\n");
+    s.push('\n');
+    s.push_str(&format!(
+        "The `.ioc` enables the IWDG (`{h}`, prescaler {p}, reload {r}), so it times out \
+         after about **{t} ms** at the nominal {lsi} Hz LSI. CubeMX's `{init}()` starts it \
+         during boot; the generated code keeps it fed:\n",
+        h = h,
+        p = iwdg.prescaler(),
+        r = iwdg.reload(),
+        t = iwdg.nominal_timeout_ms(),
+        lsi = iwdg.lsi_hz(),
+        init = iwdg.init_fn(),
+    ));
+    s.push('\n');
+    s.push_str(
+        "- `init_rt()` freezes it while a debugger halts the core, so stopping at a \
+         breakpoint does not reset the board, and refreshes it once so the main loop \
+         starts with a full window.\n",
+    );
+    s.push_str(
+        "- `tick_rt()` refreshes it on every call. If the main loop stops calling \
+         `tick_rt()` (an endless loop, a HardFault, `Error_Handler()`), the refresh stops \
+         and the IWDG resets the MCU, returning every peripheral to its power-on / `.ioc` \
+         default state.\n",
+    );
+    s.push('\n');
+    s.push_str("This places three rules on your code:\n");
+    s.push('\n');
+    s.push_str(&format!(
+        "1. **Keep every gap between `tick_rt()` calls well under the timeout.** The LSI is \
+         an RC oscillator with a wide tolerance; on the STM32F4 it runs anywhere from 17 \
+         to 47 kHz, which puts this configuration's real timeout between {fast} and {slow} \
+         ms (check your datasheet for other families). Plan around the short end. The RT \
+         itself blocks for at most one handler call per tick, and the UART and SPI \
+         handlers wait up to 50 ms.\n",
+        fast = iwdg.timeout_ms_at(F4_LSI_MAX_HZ),
+        slow = iwdg.timeout_ms_at(F4_LSI_MIN_HZ),
+    ));
+    s.push_str(&format!(
+        "2. **Start it last.** Once started, the IWDG cannot be stopped except by a reset. \
+         Keep `{init}` at the bottom of CubeMX's init list (Project Manager > Advanced \
+         Settings) so slow inits, such as an RTC waiting for its LSE crystal, do not count \
+         against the first window. Exhibition checks `main.c` for this and warns in \
+         `api/generation_report.md`.\n",
+        init = iwdg.init_fn(),
+    ));
+    s.push_str(&format!(
+        "3. **Refresh it during your own long operations.** If your code runs something \
+         longer than the timeout between `tick_rt()` calls (a flash erase, a slow bus \
+         transfer), call `HAL_IWDG_Refresh(&{h})` during it.\n",
+        h = h,
+    ));
+    s.push('\n');
+    s.push_str(
+        "The IWDG and the communication watchdog are independent: the IWDG resets the MCU \
+         when the RT itself stops running, the communication watchdog when the BC stops \
+         talking. The IWDG is refreshed whether or not the BC is connected.\n",
+    );
+    s.push('\n');
+}
+
+
 /// Lookup helper for slot `details` rows.
 fn detail<'a>(slot: &'a DeviceSlot, key: &str) -> Option<&'a str> {
     slot.details
@@ -754,6 +962,7 @@ fn render_integration_guide(
     transport: &TransportChoice,
     fingerprint: u32,
     layout: &ProjectLayout,
+    iwdg: Option<&Iwdg>,
 ) -> String {
     let bus_name = transport.bus_name();
     let src_rel = source_dir_rel(layout);
@@ -981,10 +1190,19 @@ fn render_integration_guide(
          power-on / `.ioc` default state instead of holding the last commanded one. \
          `comms_watchdog_disable()` ends the requirement, and a reset always comes \
          back with the watchdog disabled. The check only runs inside `tick_rt()`, so \
-         it cannot catch a main loop or handler that hangs; that needs a hardware \
-         watchdog.\n",
+         it cannot catch a main loop or handler that hangs; ",
     );
+    match iwdg {
+        Some(_) => s.push_str("the independent watchdog below covers that.\n"),
+        None => s.push_str(
+            "that needs a hardware watchdog. Enable the IWDG in CubeMX and rerun \
+             Exhibition, and `tick_rt()` will keep it refreshed.\n",
+        ),
+    }
     s.push('\n');
+    if let Some(iwdg) = iwdg {
+        render_iwdg_guide_section(&mut s, iwdg);
+    }
 
     // ---- 5a. USB CDC receive hook (USB transport only) ----
     if let TransportChoice::UsbCdc { speed, .. } = transport {

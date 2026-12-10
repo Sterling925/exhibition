@@ -6,8 +6,9 @@
 //! The parser consumes an `.ioc` file and returns a [`DeviceSet`] populated
 //! with the [`Gpio`], [`BusSpi`], [`BusUart`], [`BusI2c`], [`BusCan`],
 //! [`BusUsb`], [`Adc`], [`Dac`], [`Pwm`], [`Qspi`], and [`Rtc`] definitions
-//! described by the project. The target MCU model is also extracted from the
-//! `ProjectManager.DeviceId` entry into a [`Core`]. The existing
+//! described by the project, plus the [`Iwdg`] configuration when the
+//! independent watchdog is enabled. The target MCU model is also extracted
+//! from the `ProjectManager.DeviceId` entry into a [`Core`]. The existing
 //! `is_valid()` methods on those types are the single source of truth for
 //! validation; this module only classifies pins, groups them into buses,
 //! and reports parse-time errors.
@@ -32,6 +33,7 @@ use crate::device_definitions::bus::usb::BusUsb;
 use crate::device_definitions::core::Core;
 use crate::device_definitions::dac::Dac;
 use crate::device_definitions::gpio::Gpio;
+use crate::device_definitions::iwdg::{Iwdg, DEFAULT_LSI_HZ, DEFAULT_PRESCALER, DEFAULT_RELOAD};
 use crate::device_definitions::pwm::Pwm;
 use crate::device_definitions::qspi::Qspi;
 use crate::device_definitions::rtc::Rtc;
@@ -84,6 +86,9 @@ pub struct DeviceSet {
     pub pwms: Vec<Pwm>,
     pub qspis: Vec<Qspi>,
     pub rtcs: Vec<Rtc>,
+    /// The independent watchdog, when the `.ioc` enables it. It takes no
+    /// sub-address; codegen only uses it to keep the watchdog refreshed.
+    pub iwdg: Option<Iwdg>,
     /// On-disk project layout, used by codegen to route generated sources.
     pub layout: ProjectLayout,
 }
@@ -169,6 +174,7 @@ pub fn parse_str_logged(content: &str, log: &mut GenLog) -> Result<DeviceSet, St
     let mut pwms = acc.pwms;
     let mut qspis: Vec<Qspi> = detect_qspi(&entries, log)?.into_iter().collect();
     let mut rtcs: Vec<Rtc> = detect_rtc(&entries, log)?.into_iter().collect();
+    let iwdg = detect_iwdg(&entries, &enabled_ips, log)?;
 
     gpios.sort_by(|a, b| a.id().cmp(b.id()));
     spi_buses.sort_by(|a, b| a.name().cmp(b.name()));
@@ -184,7 +190,7 @@ pub fn parse_str_logged(content: &str, log: &mut GenLog) -> Result<DeviceSet, St
 
     Ok(DeviceSet {
         core, gpios, spi_buses, uart_buses, i2c_buses, can_buses, usb_buses, adcs, dacs, pwms,
-        qspis, rtcs, layout,
+        qspis, rtcs, iwdg, layout,
     })
 }
 
@@ -282,6 +288,62 @@ fn detect_rtc(entries: &HashMap<String, String>, log: &mut GenLog) -> Result<Opt
     } else {
         Ok(None)
     }
+}
+
+
+/// Return an `Iwdg` if the `.ioc` file enables the independent watchdog.
+///
+/// An enabled IWDG appears in the `Mcu.IP<n>` list as `IWDG` (or `IWDG1` on
+/// parts that number their watchdogs; `IWDG2` belongs to a second core and
+/// is not ours to feed). Its settings sit under that IP name:
+///   - `<IP>.Prescaler = IWDG_PRESCALER_<n>`, default 4 when absent;
+///   - `<IP>.Reload = <n>`, default 4095 when absent;
+///   - `RCC.LSI_VALUE = <hz>`, default 32000 when absent.
+///
+/// CubeMX only writes the parameters the user changed, hence the defaults.
+/// The HAL handle is `h` + the lower-cased IP name (`hiwdg`, `hiwdg1`). A
+/// malformed value or a configuration that fails [`Iwdg::is_valid`] aborts
+/// the parse, matching the other peripheral detectors.
+fn detect_iwdg(
+    entries: &HashMap<String, String>,
+    enabled_ips: &HashSet<String>,
+    log: &mut GenLog,
+) -> Result<Option<Iwdg>, String> {
+    let Some(ip) = ["IWDG", "IWDG1"].into_iter().find(|ip| enabled_ips.contains(*ip)) else {
+        return Ok(None);
+    };
+
+    let prescaler = match entries.get(&format!("{}.Prescaler", ip)) {
+        Some(v) => v
+            .strip_prefix("IWDG_PRESCALER_")
+            .and_then(|n| n.parse::<u32>().ok())
+            .ok_or_else(|| format!("{}: unrecognized prescaler '{}'", ip, v))?,
+        None => DEFAULT_PRESCALER,
+    };
+    let reload = match entries.get(&format!("{}.Reload", ip)) {
+        Some(v) => v
+            .parse::<u32>()
+            .map_err(|_| format!("{}: reload '{}' is not a number", ip, v))?,
+        None => DEFAULT_RELOAD,
+    };
+    let lsi_hz = match entries.get("RCC.LSI_VALUE") {
+        Some(v) => v
+            .parse::<u32>()
+            .map_err(|_| format!("RCC.LSI_VALUE '{}' is not a number", v))?,
+        None => DEFAULT_LSI_HZ,
+    };
+
+    let iwdg = Iwdg::new(format!("h{}", ip.to_ascii_lowercase()), prescaler, reload, lsi_hz);
+    iwdg.is_valid().map_err(|e| format!("{}: {}", ip, e))?;
+    log.enabled_device(
+        "IWDG",
+        iwdg.id().to_string(),
+        format!(
+            "`Mcu.IP*={}` present (prescaler {}, reload {}: {} ms at the nominal {} Hz LSI)",
+            ip, prescaler, reload, iwdg.nominal_timeout_ms(), lsi_hz,
+        ),
+    );
+    Ok(Some(iwdg))
 }
 
 

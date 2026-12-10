@@ -34,6 +34,7 @@
 #include "user/rtc.h"
 #include "user/systick_sync.h"
 #include "user/wdog_test.h"
+#include "user/iwdg_test.h"
 
 /* USER CODE END Includes */
 
@@ -134,6 +135,11 @@ int main(int argc, char** argv)
     // jumper; the RT resets during the test and the port is reopened.
     if (argc >= 4 && std::strcmp(argv[3], "wdog") == 0) {
         return (wdog_test_run(client, serial, dev, baud) == Status::Ok) ? 0 : 4;
+    }
+    // IWDG check: `exhibition_bc <dev> <baud> iwdg` hangs the RT on purpose and
+    // requires the independent watchdog to bring it back.
+    if (argc >= 4 && std::strcmp(argv[3], "iwdg") == 0) {
+        return (iwdg_test_run(client, serial, dev, baud) == Status::Ok) ? 0 : 4;
     }
 
     MemsConfig mems_cfg;

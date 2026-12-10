@@ -8,6 +8,7 @@ pub mod bus;
 pub mod core;
 pub mod dac;
 pub mod gpio;
+pub mod iwdg;
 pub mod pwm;
 pub mod qspi;
 pub mod rtc;

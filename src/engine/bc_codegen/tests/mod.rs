@@ -79,6 +79,7 @@ fn rich_fixture() -> DeviceSet {
         pwms: vec![pwm],
         qspis: vec![],
         rtcs: vec![],
+        iwdg: None,
         layout: ProjectLayout::default(),
     }
 }

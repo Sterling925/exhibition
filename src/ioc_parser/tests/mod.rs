@@ -1062,3 +1062,111 @@ SH.ADCx_IN1.ConfNb=2
     assert_eq!(set.adcs[0].channel(), 1);
     assert_eq!(set.adcs[0].sampling_time(), Some("ADC_SAMPLETIME_15CYCLES"));
 }
+
+/// t45
+///
+/// An IWDG listed in `Mcu.IP*` with its prescaler, reload, and the RCC LSI
+/// frequency parses into `hiwdg` with those settings, and the generation log
+/// records why it was enabled and its nominal timeout. The IWDG's virtual
+/// pin entry does not become a GPIO.
+#[test]
+fn t45() {
+    let ioc = "\
+IWDG.IPParameters=Prescaler,Reload
+IWDG.Prescaler=IWDG_PRESCALER_32
+IWDG.Reload=293
+Mcu.IP0=IWDG
+Mcu.IPNb=1
+RCC.LSI_VALUE=32000
+VP_IWDG_VS_IWDG.Mode=IWDG_Activate
+VP_IWDG_VS_IWDG.Signal=IWDG_VS_IWDG
+";
+    let mut log = GenLog::new();
+    let set = parse_str_logged(ioc, &mut log).expect("parse should succeed");
+    let iwdg = set.iwdg.expect("IWDG should be detected");
+    assert_eq!(iwdg.id(), "hiwdg");
+    assert_eq!(iwdg.prescaler(), 32);
+    assert_eq!(iwdg.reload(), 293);
+    assert_eq!(iwdg.lsi_hz(), 32_000);
+    assert!(set.gpios.is_empty(), "the IWDG virtual pin is not a GPIO");
+
+    let report = log.render();
+    assert!(report.contains("**IWDG** hiwdg"), "report:\n{}", report);
+    assert!(report.contains("prescaler 32, reload 293: 294 ms"), "report:\n{}", report);
+}
+
+/// t46
+///
+/// CubeMX omits parameters left at their defaults, so an IWDG with only its
+/// `Mcu.IP*` entry gets prescaler 4, reload 4095, and a 32 kHz LSI.
+#[test]
+fn t46() {
+    let set = parse_str("Mcu.IP0=IWDG\nMcu.IPNb=1\n").expect("parse should succeed");
+    let iwdg = set.iwdg.expect("IWDG should be detected");
+    assert_eq!(iwdg.prescaler(), 4);
+    assert_eq!(iwdg.reload(), 4095);
+    assert_eq!(iwdg.lsi_hz(), 32_000);
+    assert_eq!(iwdg.nominal_timeout_ms(), 512);
+}
+
+/// t47
+///
+/// Without `IWDG` in `Mcu.IP*` there is no IWDG, even when leftover `IWDG.*`
+/// parameters remain in the file.
+#[test]
+fn t47() {
+    let set = parse_str("Mcu.IP0=RTC\nMcu.IPNb=1\nIWDG.Prescaler=IWDG_PRESCALER_32\n")
+        .expect("parse should succeed");
+    assert!(set.iwdg.is_none());
+    let set = parse_str("PA1.Signal=GPIO_Output\n").expect("parse should succeed");
+    assert!(set.iwdg.is_none());
+}
+
+/// t48
+///
+/// Parts that number their watchdogs list `IWDG1`, which maps to `hiwdg1`
+/// and reads its settings under `IWDG1.*`. `IWDG2` alone (the second core's
+/// watchdog) is not picked up.
+#[test]
+fn t48() {
+    let set = parse_str("Mcu.IP0=IWDG1\nMcu.IPNb=1\nIWDG1.Reload=999\n")
+        .expect("parse should succeed");
+    let iwdg = set.iwdg.expect("IWDG1 should be detected");
+    assert_eq!(iwdg.id(), "hiwdg1");
+    assert_eq!(iwdg.reload(), 999);
+
+    let set = parse_str("Mcu.IP0=IWDG2\nMcu.IPNb=1\n").expect("parse should succeed");
+    assert!(set.iwdg.is_none());
+}
+
+/// t49
+///
+/// Malformed or out-of-range IWDG settings abort the parse with an error
+/// naming the IWDG.
+#[test]
+fn t49() {
+    for ioc in [
+        "Mcu.IP0=IWDG\nIWDG.Prescaler=IWDG_PRESCALER_X\n",
+        "Mcu.IP0=IWDG\nIWDG.Prescaler=IWDG_PRESCALER_3\n",
+        "Mcu.IP0=IWDG\nIWDG.Reload=4096\n",
+        "Mcu.IP0=IWDG\nIWDG.Reload=abc\n",
+        "Mcu.IP0=IWDG\nRCC.LSI_VALUE=0\n",
+    ] {
+        let err = parse_str(ioc).err().unwrap_or_else(|| panic!("should fail: {}", ioc));
+        assert!(err.contains("IWDG") || err.contains("LSI"), "{}: {}", ioc, err);
+    }
+}
+
+/// t50
+///
+/// The example board project enables the IWDG with prescaler 32 and reload
+/// 293 (294 ms nominal).
+#[test]
+fn t50() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("example/rt/discovery_f4.ioc");
+    let set = parse_path(&path).expect("parse example .ioc");
+    let iwdg = set.iwdg.expect("the example enables the IWDG");
+    assert_eq!((iwdg.prescaler(), iwdg.reload()), (32, 293));
+    assert_eq!(iwdg.nominal_timeout_ms(), 294);
+}

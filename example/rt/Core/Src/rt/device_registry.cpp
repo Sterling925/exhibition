@@ -14,6 +14,7 @@
 #include "adc.h"
 #include "can.h"
 #include "dac.h"
+#include "iwdg.h"
 #include "rtc.h"
 #include "spi.h"
 #include "tim.h"
@@ -79,6 +80,13 @@ __attribute__((weak)) void rt_user_init(RemoteTerminal& rt)
 
 void init_rt()
 {
+    // Independent watchdog (enabled in the .ioc): hold it while a debugger
+    // halts the core, so stopping at a breakpoint does not reset the board.
+#if defined(__HAL_DBGMCU_FREEZE_IWDG)
+    __HAL_DBGMCU_FREEZE_IWDG();
+#elif defined(__HAL_DBGMCU_FREEZE_IWDG1)
+    __HAL_DBGMCU_FREEZE_IWDG1();
+#endif
     // Refresh SystemCoreClock from the live PLL config before latching the
     // SysTick reload: the file-scope clock ctor ran pre-PLL (16 MHz default).
     SystemCoreClockUpdate();
@@ -107,10 +115,17 @@ void init_rt()
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::UartHuart2), &g_uart_huart2, kServiceHashUart);
     // Let user code register its own handlers (no-op unless defined).
     rt_user_init(g_rt);
+    // Restart the IWDG window so the main loop gets a full timeout before
+    // its first tick_rt().
+    HAL_IWDG_Refresh(&hiwdg);
 }
 
 void tick_rt()
 {
+    // Independent watchdog: refreshed once per pass. A main loop that stops
+    // calling tick_rt() (endless loop, HardFault, Error_Handler) stops the
+    // refresh, and the IWDG resets the MCU.
+    HAL_IWDG_Refresh(&hiwdg);
     g_rt.tick();
     if (g_system_handler.reset_pending()) {
         HAL_Delay(10);

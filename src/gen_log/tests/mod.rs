@@ -18,11 +18,14 @@ fn t1() {
     log.enabled_device("GPIO", "PA5", "signal GPIO_Output");
     log.ignored("PB0", "unrecognized signal 'RCC_OSC'");
     log.decision("emitted gpio handler");
+    log.warning("check the watchdog");
     log.set_fingerprint(0xdead_beef);
 
     let rendered = log.render();
     assert!(rendered.contains("_(none)_"), "disabled sections should be empty");
     assert!(!rendered.contains("PA5"), "disabled logger must drop messages");
+    assert!(log.warnings().is_empty(), "disabled logger must drop warnings");
+    assert!(!rendered.contains("## Warnings"), "no Warnings section without warnings");
     assert!(
         rendered.contains("_(not computed)_"),
         "disabled logger must drop the fingerprint",
@@ -67,4 +70,26 @@ fn t2() {
     log.write_to(&path).expect("write_to on live logger");
     let on_disk = std::fs::read_to_string(&path).expect("read report");
     assert_eq!(on_disk, rendered, "written file must match render()");
+}
+
+/*
+ * t3: Warnings head the report and are returned by `warnings()` in order.
+ * Expects: no Warnings section before any warning is recorded; afterwards a
+ * "## Warnings" section listing both, placed before the Source section.
+ */
+#[test]
+fn t3() {
+    let mut log = GenLog::new();
+    log.source("ioc: foo.ioc");
+    assert!(!log.render().contains("## Warnings"));
+
+    log.warning("first");
+    log.warning("second");
+    assert_eq!(log.warnings(), ["first".to_string(), "second".to_string()]);
+
+    let rendered = log.render();
+    let warn = rendered.find("## Warnings").expect("Warnings section");
+    let source = rendered.find("## Source").expect("Source section");
+    assert!(warn < source, "warnings come first:\n{}", rendered);
+    assert!(rendered.contains("- first\n- second\n"), "rendered:\n{}", rendered);
 }
