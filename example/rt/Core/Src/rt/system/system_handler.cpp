@@ -34,6 +34,7 @@ SystemHandler::SystemHandler(uint16_t device_count, IClock& clock,
     , m_phase_anchor()
     , m_last_disc()
     , m_reset_pending(false)
+    , m_reset_cause(0u)
 {
 }
 
@@ -294,6 +295,14 @@ Status SystemHandler::handle(const MessageHeader& cmd_header,
             }
             emplace_u32_le(resp_buf, m_fault_counter.value());
             resp_len_out = 4;
+            return Status::Ok;
+        }
+        case SystemCmd::GetResetCause: {
+            if (resp_buf_max < ResetCause::kRespBytes) {
+                return Status::HandlerError;
+            }
+            emplace_u32_le(resp_buf, m_reset_cause);
+            resp_len_out = ResetCause::kRespBytes;
             return Status::Ok;
         }
         default:

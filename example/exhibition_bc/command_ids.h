@@ -28,6 +28,7 @@ enum class SystemCmd : uint8_t {
     ReadMemory = 0x0B,
     CommsWatchdogEnable = 0x0C,
     CommsWatchdogDisable = 0x0D,
+    GetResetCause = 0x0E,
 };
 
 /// @brief Command opcodes for adc.

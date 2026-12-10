@@ -460,6 +460,8 @@ fn rewrite_includes_for_rt(contents: &str) -> String {
          "#include \"rt/common/crc.h\""),
         ("#include \"../common/helper_functions.h\"",
          "#include \"rt/common/helper_functions.h\""),
+        ("#include \"../common/reset_cause.h\"",
+         "#include \"rt/common/reset_cause.h\""),
         ("#include \"../api_fingerprint.h\"",
          "#include \"rt/api_fingerprint.h\""),
         ("#include \"../communication/i_clock.h\"",
@@ -552,6 +554,8 @@ fn render_registry_header() -> String {
     s.push_str("#ifndef DEVICE_REGISTRY_H\n");
     s.push_str("#define DEVICE_REGISTRY_H\n");
     s.push('\n');
+    s.push_str("#include <stdint.h>\n");
+    s.push('\n');
     s.push_str("/// @file device_registry.h\n");
     s.push_str("/// @brief Entry points into the auto-generated RemoteTerminal.\n");
     s.push_str("/// @details\n");
@@ -570,6 +574,13 @@ fn render_registry_header() -> String {
     s.push('\n');
     s.push_str("void init_rt();\n");
     s.push_str("void tick_rt();\n");
+    s.push('\n');
+    s.push_str("/// @brief Why the MCU last reset, as ResetCause bits (see\n");
+    s.push_str("///        rt/common/reset_cause.h; e.g. bit 4 = IWDG, bit 3 = software).\n");
+    s.push_str("/// @details init_rt() reads the RCC reset flags once and then clears them, so\n");
+    s.push_str("///          read the cause here rather than from the RCC flags. 0 before\n");
+    s.push_str("///          init_rt() runs. The BC reads the same value with GET_RESET_CAUSE.\n");
+    s.push_str("uint32_t rt_reset_cause();\n");
     s.push('\n');
     s.push_str("#ifdef __cplusplus\n");
     s.push_str("}\n");
@@ -620,6 +631,7 @@ fn render_registry_source(
     }
     s.push_str("#include \"rt/communication/scheduler.h\"\n");
     s.push_str("#include \"rt/system/system_handler.h\"\n");
+    s.push_str("#include \"rt/common/reset_cause.h\"\n");
     s.push_str("#include \"rt/sub_addresses.h\"\n");
     s.push_str("#include \"rt/service_hashes.h\"\n");
     s.push_str("#include \"rt/transports/sys_tick_clock.h\"\n");
@@ -693,7 +705,14 @@ fn render_registry_source(
     s.push_str("    (void)rt;\n");
     s.push_str("}\n");
     s.push('\n');
+    render_reset_cause_capture(&mut s);
+    s.push_str("uint32_t rt_reset_cause()\n{\n");
+    s.push_str("    return g_system_handler.reset_cause();\n");
+    s.push_str("}\n");
+    s.push('\n');
     s.push_str("void init_rt()\n{\n");
+    s.push_str("    // Record why the MCU reset (and clear the RCC flags) before anything else.\n");
+    s.push_str("    g_system_handler.set_reset_cause(capture_reset_cause());\n");
     if iwdg.is_some() {
         // Without this, halting at a breakpoint lets the IWDG run out and reset
         // the board under the debugger. The macro is named per family (`_IWDG1`
@@ -761,6 +780,54 @@ fn render_registry_source(
     s.push_str("    }\n");
     s.push_str("}\n");
     s
+}
+
+
+/// RCC reset flags mapped onto the family-independent `ResetCause` bits of
+/// `common/reset_cause.h`. Each row lists the HAL flag macro(s) that report
+/// that cause, first match wins; a family whose HAL defines none of them
+/// cannot report the cause, so the bit stays 0. The names were checked
+/// against ST's HAL for F0, F1, F4, F7, L0, L4, G0, G4, H5, H7, U5, WB, C0:
+/// H7 numbers its watchdog / low-power flags (`IWDG1RST`, ...), and G0 / C0
+/// report power-on and brown-out together as `PWRRST`.
+const RESET_FLAG_MAP: &[(&[&str], &str)] = &[
+    (&["RCC_FLAG_PORRST", "RCC_FLAG_PWRRST"], "kPowerOn"),
+    (&["RCC_FLAG_BORRST"], "kBrownOut"),
+    (&["RCC_FLAG_PINRST"], "kPin"),
+    (&["RCC_FLAG_SFTRST"], "kSoftware"),
+    (&["RCC_FLAG_IWDGRST", "RCC_FLAG_IWDG1RST"], "kIwdg"),
+    (&["RCC_FLAG_WWDGRST", "RCC_FLAG_WWDG1RST"], "kWwdg"),
+    (&["RCC_FLAG_LPWRRST", "RCC_FLAG_LPWR1RST"], "kLowPower"),
+    (&["RCC_FLAG_OBLRST"], "kOptionBytes"),
+    (&["RCC_FLAG_FWRST"], "kFirewall"),
+];
+
+
+/// Append `capture_reset_cause()` to the registry source: read each RCC reset
+/// flag the family's HAL defines (guarded with `#if defined`, so the same
+/// code compiles on every STM32 family), translate it to `ResetCause` bits,
+/// then clear the flags so they cannot pile up across resets.
+fn render_reset_cause_capture(s: &mut String) {
+    s.push_str("// Why the MCU last reset: read the RCC reset flags through the HAL, mapping\n");
+    s.push_str("// each flag this family defines onto the family-independent ResetCause bits,\n");
+    s.push_str("// then clear them so the next boot reports only the next reset.\n");
+    s.push_str("static uint32_t capture_reset_cause()\n{\n");
+    s.push_str("    uint32_t cause = 0u;\n");
+    for (flags, bit) in RESET_FLAG_MAP {
+        for (i, flag) in flags.iter().enumerate() {
+            let directive = if i == 0 { "#if" } else { "#elif" };
+            s.push_str(&format!("{} defined({})\n", directive, flag));
+            s.push_str(&format!(
+                "    if (__HAL_RCC_GET_FLAG({}) != 0U) {{ cause |= ResetCause::{}; }}\n",
+                flag, bit,
+            ));
+        }
+        s.push_str("#endif\n");
+    }
+    s.push_str("    __HAL_RCC_CLEAR_RESET_FLAGS();\n");
+    s.push_str("    return cause;\n");
+    s.push_str("}\n");
+    s.push('\n');
 }
 
 

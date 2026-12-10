@@ -14,6 +14,7 @@
 #include "../communication/clock_filter.h"
 #include "../communication/fault_counter.h"
 #include "../communication/comms_watchdog.h"
+#include "../common/reset_cause.h"
 
 class RemoteTerminal;
 
@@ -111,6 +112,11 @@ class RemoteTerminal;
 ///   - 0x0D COMMS_WATCHDOG_DISABLE : disarms the communication watchdog. Safe
 ///                             to send when already disabled.
 ///                             resp_payload: 0 (write-ack).
+///   - 0x0E GET_RESET_CAUSE  : response is why the RT last reset, as the
+///                             family-independent ResetCause bit mask (uint32,
+///                             little-endian; see `reset_cause.h`). The RT main
+///                             code records it once at boot with
+///                             set_reset_cause(); 0 until then.
 /// All sync timestamps and results are expressed in the unit identified by the
 /// command's `units` byte (a negative power of ten; milliseconds == 3).
 /// Any other opcode is reported as a one-byte fault response.
@@ -156,6 +162,13 @@ class SystemHandler : public ISubAddressHandler {
     ///          write-ack to clear the transport before the reset fires.
     bool reset_pending() const { return m_reset_pending; }
 
+    /// @brief Record why the MCU last reset, as ResetCause bits. Called once
+    ///        by the generated init_rt(), which reads and clears the RCC flags.
+    void set_reset_cause(uint32_t cause) { m_reset_cause = cause; }
+
+    /// @brief The ResetCause bits recorded by set_reset_cause(); 0 until then.
+    uint32_t reset_cause() const { return m_reset_cause; }
+
     private:
 
     uint16_t            m_device_count;
@@ -189,6 +202,7 @@ class SystemHandler : public ISubAddressHandler {
     OffsetSmoother::Discipline m_last_disc;
 
     bool                m_reset_pending;
+    uint32_t            m_reset_cause;   ///< ResetCause bits; see set_reset_cause().
 };
 
 

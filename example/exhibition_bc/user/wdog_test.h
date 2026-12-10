@@ -21,8 +21,9 @@
 ///      silent for 1 s. The RT must reset. Over USB CDC it re-enumerates, so
 ///      the port is closed and reopened (polling up to 10 s). After the reset
 ///      the fingerprint must match, the RT uptime must be shorter than the
-///      time since the BC went silent, and PD10 must never read high (the PWM
-///      is back to its stopped, power-on state).
+///      time since the BC went silent, the reset cause must be software, and
+///      PD10 must never read high (the PWM is back to its stopped, power-on
+///      state).
 /// @param client : The client to send the commands to
 /// @param serial : The serial transport under @p client; closed and reopened
 ///                 around the reset in phase 3

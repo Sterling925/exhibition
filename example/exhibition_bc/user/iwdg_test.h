@@ -23,8 +23,9 @@
 ///      IWDG it would stay there until power-cycled. The request must go
 ///      unanswered. After waiting 1 s (past the IWDG's slowest timeout) the
 ///      RT must come back (the port is reopened, polling up to 10 s), its
-///      uptime must be shorter than the time since the hang, and the IWDG
-///      reset flag in RCC_CSR must be set.
+///      uptime must be shorter than the time since the hang, get_reset_cause()
+///      must name the IWDG, and RCC_CSR must hold no reset flags (init_rt()
+///      clears them after recording the cause).
 /// @param client : The client to send the commands to
 /// @param serial : The serial transport under @p client; closed and reopened
 ///                 around the reset in phase 3

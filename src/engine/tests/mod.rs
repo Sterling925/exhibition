@@ -1847,8 +1847,9 @@ fn generate_with_log(
 /// t48
 ///
 /// With the IWDG enabled in the `.ioc`, the registry includes CubeMX's
-/// `iwdg.h`, `init_rt()` first freezes the IWDG under a debugger (guarded for
-/// the family-specific macro name) and last refreshes it, and `tick_rt()`
+/// `iwdg.h`, `init_rt()` freezes the IWDG under a debugger right after
+/// recording the reset cause (guarded for the family-specific macro name) and
+/// last refreshes it, and `tick_rt()`
 /// refreshes it before anything else. The guide gets the IWDG section with
 /// this configuration's figures, and the report records the decision.
 #[test]
@@ -1862,6 +1863,11 @@ fn t48() {
     let init_start = registry.find("void init_rt()\n{\n").expect("init_rt defined");
     let init = &registry[init_start..registry[init_start..].find("\n}\n").unwrap() + init_start];
     let body = &init["void init_rt()\n{\n".len()..];
+    let body = body
+        .strip_prefix(
+            "    // Record why the MCU reset (and clear the RCC flags) before anything else.\n\
+             \x20   g_system_handler.set_reset_cause(capture_reset_cause());\n")
+        .expect("init_rt records the reset cause first");
     assert!(
         body.starts_with(
             "    // Independent watchdog (enabled in the .ioc): hold it while a debugger\n\
@@ -1905,8 +1911,10 @@ fn t48() {
 /// t49
 ///
 /// Without the IWDG in the `.ioc`, nothing watchdog-related is generated:
-/// the registry never mentions it, the guide has no IWDG section (only the
-/// hint to enable it), and the report says why.
+/// no CubeMX header, handle, refresh, or debug freeze in the registry (the
+/// reset-cause capture still maps the RCC IWDG *reset flag*, which exists
+/// whether or not the watchdog is used), no IWDG guide section (only the hint
+/// to enable it), and the report says why.
 #[test]
 fn t49() {
     let (mut devices, transport) = iwdg_fixture();
@@ -1914,7 +1922,9 @@ fn t49() {
     let (tmp, log) = generate_with_log(&devices, &transport, "exhibition_engine_t49", None);
 
     let registry = std::fs::read_to_string(tmp.join(SRC_DIR_REL).join("device_registry.cpp")).unwrap();
-    assert!(!registry.to_ascii_lowercase().contains("iwdg"), "no IWDG code:\n{}", registry);
+    for needle in ["iwdg.h", "hiwdg", "HAL_IWDG_", "__HAL_DBGMCU_FREEZE_IWDG"] {
+        assert!(!registry.contains(needle), "no IWDG code ({}):\n{}", needle, registry);
+    }
 
     let guide = std::fs::read_to_string(tmp.join(SRC_DIR_REL).join("INTEGRATION_GUIDE.md")).unwrap();
     assert!(!guide.contains("### Independent watchdog"), "no IWDG section");
@@ -1991,5 +2001,78 @@ fn t51() {
         Some("  MX_GPIO_Init();\n  MX_IWDG_Init();\n"));
     assert_eq!(log.warnings().len(), 1, "{:?}", log.warnings());
     assert!(log.warnings()[0].contains("IWDG timeout is only 64 ms nominal"), "{}", log.warnings()[0]);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+
+/// t52
+///
+/// Verify the reset cause is captured portably whether or not the IWDG is
+/// enabled: `reset_cause.h` ships under `common/`, the system handler includes
+/// it through the `rt/` prefix, and `device_registry.cpp` defines
+/// `capture_reset_cause()` -- one `#if defined(RCC_FLAG_...)` block per cause
+/// (with `#elif` for the H7 / G0 spellings), clearing the flags only after
+/// reading them -- calls it first in `init_rt()`, and exposes the result
+/// through the C-linkage `rt_reset_cause()` declared in `device_registry.h`.
+#[test]
+fn t52() {
+    let devices = fixture_set();   // no IWDG
+    let transport = TransportChoice::Uart {
+        bus_name: "USART1".to_string(),
+        hal_handle: "huart1".to_string(),
+        baud_rate: None,
+    };
+    let tmp = unique_tmp_dir("exhibition_engine_t52");
+    std::fs::create_dir_all(&tmp).expect("mkdir");
+    let art = build_artifacts(&devices, &transport).expect("build_artifacts");
+    generate_rt(&art, &transport, &tmp).expect("generate_rt should succeed");
+
+    assert!(tmp.join(INC_DIR_REL).join("common").join("reset_cause.h").is_file());
+    let sys_h = std::fs::read_to_string(tmp.join(INC_DIR_REL).join("system").join("system_handler.h")).unwrap();
+    assert!(sys_h.contains("#include \"rt/common/reset_cause.h\""));
+
+    let registry = std::fs::read_to_string(tmp.join(SRC_DIR_REL).join("device_registry.cpp")).unwrap();
+    assert!(registry.contains("#include \"rt/common/reset_cause.h\"\n"));
+    let cap = &registry[registry.find("static uint32_t capture_reset_cause()\n{\n").expect("capture defined")..];
+    let cap = &cap[..cap.find("\n}\n").expect("end of capture")];
+    for (flag, bit, directive) in [
+        ("RCC_FLAG_PORRST", "kPowerOn", "#if"),
+        ("RCC_FLAG_PWRRST", "kPowerOn", "#elif"),
+        ("RCC_FLAG_BORRST", "kBrownOut", "#if"),
+        ("RCC_FLAG_PINRST", "kPin", "#if"),
+        ("RCC_FLAG_SFTRST", "kSoftware", "#if"),
+        ("RCC_FLAG_IWDGRST", "kIwdg", "#if"),
+        ("RCC_FLAG_IWDG1RST", "kIwdg", "#elif"),
+        ("RCC_FLAG_WWDGRST", "kWwdg", "#if"),
+        ("RCC_FLAG_WWDG1RST", "kWwdg", "#elif"),
+        ("RCC_FLAG_LPWRRST", "kLowPower", "#if"),
+        ("RCC_FLAG_LPWR1RST", "kLowPower", "#elif"),
+        ("RCC_FLAG_OBLRST", "kOptionBytes", "#if"),
+        ("RCC_FLAG_FWRST", "kFirewall", "#if"),
+    ] {
+        let block = format!(
+            "{} defined({})\n    if (__HAL_RCC_GET_FLAG({}) != 0U) {{ cause |= ResetCause::{}; }}\n",
+            directive, flag, flag, bit,
+        );
+        assert!(cap.contains(&block), "missing:\n{}\nin:\n{}", block, cap);
+    }
+    assert_eq!(cap.matches("#if defined(").count(), cap.matches("#endif").count(), "balanced guards");
+    let clear = cap.find("    __HAL_RCC_CLEAR_RESET_FLAGS();\n").expect("flags cleared");
+    assert!(clear > cap.rfind("__HAL_RCC_GET_FLAG(").unwrap(), "cleared only after every read");
+
+    let init = &registry[registry.find("void init_rt()\n{\n").expect("init_rt")..];
+    assert!(init.starts_with(
+        "void init_rt()\n{\n\
+         \x20   // Record why the MCU reset (and clear the RCC flags) before anything else.\n\
+         \x20   g_system_handler.set_reset_cause(capture_reset_cause());\n"),
+        "init_rt records the cause first:\n{}", &init[..200.min(init.len())]);
+    assert!(registry.contains("uint32_t rt_reset_cause()\n{\n    return g_system_handler.reset_cause();\n}\n"));
+
+    let header = std::fs::read_to_string(tmp.join(INC_DIR_REL).join("device_registry.h")).unwrap();
+    assert!(header.contains("#include <stdint.h>\n"));
+    let c_block = &header[header.find("extern \"C\" {").unwrap()..];
+    let c_block = &c_block[..c_block.find("#ifdef __cplusplus\n}").unwrap()];
+    assert!(c_block.contains("uint32_t rt_reset_cause();\n"), "C linkage:\n{}", c_block);
+
     let _ = std::fs::remove_dir_all(&tmp);
 }

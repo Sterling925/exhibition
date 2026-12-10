@@ -40,6 +40,8 @@ pub const STATIC_FILES: &[StaticFile] = &[
         contents: include_str!("cpp/common/helper_functions.h") },
     StaticFile { rel_path: "common/helper_functions.cpp",
         contents: include_str!("cpp/common/helper_functions.cpp") },
+    StaticFile { rel_path: "common/reset_cause.h",
+        contents: include_str!("cpp/common/reset_cause.h") },
 
     // communication/
     StaticFile { rel_path: "communication/i_clock.h",
@@ -217,6 +219,8 @@ pub const BC_STATIC_FILES: &[StaticFile] = &[
         contents: include_str!("cpp/common/helper_functions.h") },
     StaticFile { rel_path: "common/helper_functions.cpp",
         contents: include_str!("cpp/common/helper_functions.cpp") },
+    StaticFile { rel_path: "common/reset_cause.h",
+        contents: include_str!("cpp/common/reset_cause.h") },
 
     // communication/  (shared bytes with RT)
     StaticFile { rel_path: "communication/i_clock.h",

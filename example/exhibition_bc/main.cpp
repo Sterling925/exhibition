@@ -100,6 +100,19 @@ int main(int argc, char** argv)
         std::printf("RT reports %u registered devices.\n", count);
     }
 
+    // Why the RT last reset: the most specific cause, then every flag set.
+    uint32_t reset_cause = 0u;
+    if (client.get_reset_cause(reset_cause) == Status::Ok) {
+        std::printf("Last RT reset: %s (flags:",
+                    ResetCause::name(ResetCause::primary(reset_cause)));
+        for (uint32_t bit = 1u; (bit & ResetCause::kAll) != 0u; bit <<= 1) {
+            if ((reset_cause & bit) != 0u) {
+                std::printf(" %s", ResetCause::name(bit));
+            }
+        }
+        std::printf("%s)\n", (reset_cause == 0u) ? " none" : "");
+    }
+
     // PTP-style time sync: run the exchange a few times to let the RT's
     // offset filter settle. The offset is the RT systick relative to this
     // host's clock; add it to an RT timestamp to express it here.

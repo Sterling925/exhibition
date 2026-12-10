@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # SPDX-FileCopyrightText: 2026 https://github.com/Sterling925
 version: 1
-fingerprint: 0xCA468F41
+fingerprint: 0x6D7D9095
 sub_address: 1
 name: system
 description: System handler (API fingerprint, device count)
 type: system
-service_hash: 0x70CD44D5
+service_hash: 0x9A4B5A2D
 commands:
   - opcode: 0x00
     name: GET_SERVICE_HASH
@@ -157,3 +157,12 @@ commands:
         - opcode: uint8_t
     resp_payload:
       bytes: 0
+  - opcode: 0x0E
+    name: GET_RESET_CAUSE
+    description: Get the cause of the last RT reset
+    cmd_payload:
+      bytes: 0
+    resp_payload:
+      bytes: 4
+      fields:
+        - reset_cause: uint32_t

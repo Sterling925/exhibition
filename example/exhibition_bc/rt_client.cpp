@@ -235,6 +235,7 @@ char const* op_name(uint8_t sub_address, uint8_t opcode)
                 case 0x0B: return "READ_MEMORY";
                 case 0x0C: return "COMMS_WATCHDOG_ENABLE";
                 case 0x0D: return "COMMS_WATCHDOG_DISABLE";
+                case 0x0E: return "GET_RESET_CAUSE";
                 default: return "UNKNOWN";
             }
         case 2: // adc
@@ -1440,6 +1441,35 @@ Status RtClient::get_message_fault_counter(uint32_t& count_out)
             | (static_cast<uint32_t>(resp[3]) << 24);
     }
     return s;
+}
+
+
+Status RtClient::get_reset_cause(uint32_t& cause_out)
+{
+    Request req{};
+    req.sub_address  = static_cast<uint8_t>(SubAddress::System);
+    req.priority     = MessagePriorities::Low;
+    req.is_read      = true;
+    req.cmd_inline[0] = static_cast<uint8_t>(SystemCmd::GetResetCause);
+    stage_inline_cmd(req, 1u);
+    req.resp_buf_max = 16u;
+    req.resp_ext     = nullptr;
+
+    uint8_t  resp[16] = {0};
+    uint32_t got      = 0u;
+    const Status s = run_one(m_bc, m_clock, req, resp, sizeof(resp), &got, m_log);
+    if (s != Status::Ok) {
+        return s;
+    }
+    if (got < ResetCause::kRespBytes) {
+        return Status::HandlerError;   // short response
+    }
+    cause_out =
+          (static_cast<uint32_t>(resp[0]))
+        | (static_cast<uint32_t>(resp[1]) <<  8)
+        | (static_cast<uint32_t>(resp[2]) << 16)
+        | (static_cast<uint32_t>(resp[3]) << 24);
+    return Status::Ok;
 }
 
 

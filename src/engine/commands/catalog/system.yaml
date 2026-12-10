@@ -189,3 +189,19 @@ commands:
         - opcode: uint8_t
     resp_payload:
       bytes: "0"
+  # Why the RT last reset (see common/reset_cause.h). init_rt() latches the RCC
+  # reset flags once at boot and clears them, so this reports only the most
+  # recent reset. The response is a family-independent bit mask, little-endian:
+  # bit 0 power-on, 1 brown-out, 2 NRST pin, 3 software, 4 IWDG, 5 WWDG,
+  # 6 low-power, 7 option-byte reload, 8 firewall. Several bits are usually set
+  # together (internal resets also set the pin bit); ResetCause::primary()
+  # picks the most specific. Bits the chip does not record are always 0.
+  - name: GET_RESET_CAUSE
+    opcode: "0x0E"
+    description: Get the cause of the last RT reset
+    cmd_payload:
+      bytes: "0"
+    resp_payload:
+      bytes: "4"
+      fields:
+        - reset_cause: uint32_t

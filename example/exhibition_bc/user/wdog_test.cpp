@@ -183,8 +183,24 @@ Status phase_silent(RtClient& client, SerialFrameTransport& serial,
         client.pwm_htim3_ch1.set_duty(0u);
         return Status::HandlerError;
     }
-    std::printf("     RT reset: uptime %u ms, %u ms after the BC went silent\n",
-                static_cast<unsigned>(uptime), static_cast<unsigned>(silent_for));
+    // The comms watchdog resets through HAL_NVIC_SystemReset(): a software reset.
+    uint32_t cause = 0u;
+    s = client.get_reset_cause(cause);
+    if (s != Status::Ok) {
+        std::printf("  3. FAILED: get_reset_cause after reconnecting: %s\n",
+                    status_to_string(s));
+        return s;
+    }
+    if (ResetCause::primary(cause) != ResetCause::kSoftware) {
+        std::printf("  3. FAILED: reset cause %s (flags 0x%03X), expected software\n",
+                    ResetCause::name(ResetCause::primary(cause)),
+                    static_cast<unsigned>(cause));
+        return Status::HandlerError;
+    }
+    std::printf("     RT reset: uptime %u ms, %u ms after the BC went silent; reset "
+                "cause software (flags 0x%03X)\n",
+                static_cast<unsigned>(uptime), static_cast<unsigned>(silent_for),
+                static_cast<unsigned>(cause));
 
     s = pd10_high_pct(client, kPd10Reads, pct);
     if (s != Status::Ok) {

@@ -21,6 +21,7 @@
 #include "usart.h"
 #include "rt/communication/scheduler.h"
 #include "rt/system/system_handler.h"
+#include "rt/common/reset_cause.h"
 #include "rt/sub_addresses.h"
 #include "rt/service_hashes.h"
 #include "rt/transports/sys_tick_clock.h"
@@ -78,8 +79,60 @@ __attribute__((weak)) void rt_user_init(RemoteTerminal& rt)
     (void)rt;
 }
 
+// Why the MCU last reset: read the RCC reset flags through the HAL, mapping
+// each flag this family defines onto the family-independent ResetCause bits,
+// then clear them so the next boot reports only the next reset.
+static uint32_t capture_reset_cause()
+{
+    uint32_t cause = 0u;
+#if defined(RCC_FLAG_PORRST)
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_PORRST) != 0U) { cause |= ResetCause::kPowerOn; }
+#elif defined(RCC_FLAG_PWRRST)
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_PWRRST) != 0U) { cause |= ResetCause::kPowerOn; }
+#endif
+#if defined(RCC_FLAG_BORRST)
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_BORRST) != 0U) { cause |= ResetCause::kBrownOut; }
+#endif
+#if defined(RCC_FLAG_PINRST)
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_PINRST) != 0U) { cause |= ResetCause::kPin; }
+#endif
+#if defined(RCC_FLAG_SFTRST)
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_SFTRST) != 0U) { cause |= ResetCause::kSoftware; }
+#endif
+#if defined(RCC_FLAG_IWDGRST)
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_IWDGRST) != 0U) { cause |= ResetCause::kIwdg; }
+#elif defined(RCC_FLAG_IWDG1RST)
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_IWDG1RST) != 0U) { cause |= ResetCause::kIwdg; }
+#endif
+#if defined(RCC_FLAG_WWDGRST)
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_WWDGRST) != 0U) { cause |= ResetCause::kWwdg; }
+#elif defined(RCC_FLAG_WWDG1RST)
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_WWDG1RST) != 0U) { cause |= ResetCause::kWwdg; }
+#endif
+#if defined(RCC_FLAG_LPWRRST)
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_LPWRRST) != 0U) { cause |= ResetCause::kLowPower; }
+#elif defined(RCC_FLAG_LPWR1RST)
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_LPWR1RST) != 0U) { cause |= ResetCause::kLowPower; }
+#endif
+#if defined(RCC_FLAG_OBLRST)
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_OBLRST) != 0U) { cause |= ResetCause::kOptionBytes; }
+#endif
+#if defined(RCC_FLAG_FWRST)
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_FWRST) != 0U) { cause |= ResetCause::kFirewall; }
+#endif
+    __HAL_RCC_CLEAR_RESET_FLAGS();
+    return cause;
+}
+
+uint32_t rt_reset_cause()
+{
+    return g_system_handler.reset_cause();
+}
+
 void init_rt()
 {
+    // Record why the MCU reset (and clear the RCC flags) before anything else.
+    g_system_handler.set_reset_cause(capture_reset_cause());
     // Independent watchdog (enabled in the .ioc): hold it while a debugger
     // halts the core, so stopping at a breakpoint does not reset the board.
 #if defined(__HAL_DBGMCU_FREEZE_IWDG)

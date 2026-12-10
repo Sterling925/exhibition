@@ -4,6 +4,8 @@
 #ifndef DEVICE_REGISTRY_H
 #define DEVICE_REGISTRY_H
 
+#include <stdint.h>
+
 /// @file device_registry.h
 /// @brief Entry points into the auto-generated RemoteTerminal.
 /// @details
@@ -18,6 +20,13 @@ extern "C" {
 
 void init_rt();
 void tick_rt();
+
+/// @brief Why the MCU last reset, as ResetCause bits (see
+///        rt/common/reset_cause.h; e.g. bit 4 = IWDG, bit 3 = software).
+/// @details init_rt() reads the RCC reset flags once and then clears them, so
+///          read the cause here rather than from the RCC flags. 0 before
+///          init_rt() runs. The BC reads the same value with GET_RESET_CAUSE.
+uint32_t rt_reset_cause();
 
 #ifdef __cplusplus
 }

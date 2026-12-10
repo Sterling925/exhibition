@@ -21,6 +21,7 @@
 #include "communication/scheduler.h"
 #include "communication/sync.h"
 #include "communication/comms_watchdog.h"
+#include "common/reset_cause.h"
 
 class Logger; // host/logger.h
 
@@ -299,6 +300,14 @@ class RtClient {
     /// @brief System handler: read the RT's running count of inbound messages
     ///        that failed due to a timeout or a CRC / malformed-frame error.
     Status get_message_fault_counter(uint32_t& count_out);
+
+    /// @brief System handler: read why the RT last reset, as ResetCause bits
+    ///        (common/reset_cause.h). The RT records it once at boot and
+    ///        clears the chip's reset flags, so it describes only the most
+    ///        recent reset. Several bits are usually set; use
+    ///        ResetCause::primary() for the most specific one and
+    ///        ResetCause::name() to print it.
+    Status get_reset_cause(uint32_t& cause_out);
 
     /// @brief System handler: trigger a soft reset of the RT.
     ///        The RT sends a write-ack then resets via HAL_NVIC_SystemReset.

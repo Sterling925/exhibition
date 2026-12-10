@@ -16,7 +16,7 @@ namespace {
 constexpr uint32_t kIwdgPr      = 0x40003004u;   // IWDG prescaler register
 constexpr uint32_t kIwdgRlr     = 0x40003008u;   // IWDG reload register
 constexpr uint32_t kRccCsr      = 0x40023874u;   // RCC control/status register
-constexpr uint32_t kIwdgRstf    = 1u << 29;      // RCC_CSR: IWDG reset flag
+constexpr uint32_t kResetFlags  = 0xFE000000u;   // RCC_CSR bits 25..31: reset flags
 
 // The example .ioc's IWDG configuration: PR = 3 selects /32.
 constexpr uint32_t kExpectedPr  = 3u;
@@ -124,10 +124,10 @@ Status phase_soak(RtClient& client, const StdSteadyClock& host)
 Status phase_hang(RtClient& client, SerialFrameTransport& serial,
                   char const* dev, uint32_t baud, const StdSteadyClock& host)
 {
-    uint32_t csr_before = 0u;
-    Status s = read_u32(client, kRccCsr, csr_before);
+    uint32_t cause_before = 0u;
+    Status s = client.get_reset_cause(cause_before);
     if (s != Status::Ok) {
-        std::printf("  3. FAILED: reading RCC_CSR: %s\n", status_to_string(s));
+        std::printf("  3. FAILED: get_reset_cause: %s\n", status_to_string(s));
         return s;
     }
 
@@ -170,27 +170,38 @@ Status phase_hang(RtClient& client, SerialFrameTransport& serial,
         return Status::HandlerError;
     }
 
-    uint32_t csr_after = 0u;
-    s = read_u32(client, kRccCsr, csr_after);
+    // init_rt() latched the RCC reset flags into the reset cause and cleared
+    // them, so the cause names only this reset and the register shows none.
+    uint32_t cause = 0u;
+    s = client.get_reset_cause(cause);
     if (s != Status::Ok) {
-        std::printf("  3. FAILED: reading RCC_CSR after the reset: %s\n",
+        std::printf("  3. FAILED: get_reset_cause after the reset: %s\n",
                     status_to_string(s));
         return s;
     }
-    if ((csr_after & kIwdgRstf) == 0u) {
-        std::printf("  3. FAILED: RCC_CSR=0x%08X after the reset: IWDGRSTF clear, so "
-                    "something other than the IWDG reset the RT\n",
-                    static_cast<unsigned>(csr_after));
+    if (ResetCause::primary(cause) != ResetCause::kIwdg) {
+        std::printf("  3. FAILED: reset cause %s (flags 0x%03X), expected IWDG\n",
+                    ResetCause::name(ResetCause::primary(cause)),
+                    static_cast<unsigned>(cause));
         return Status::HandlerError;
     }
-    // The reset flags stay set until software clears them, so a flag already
-    // set before the hang (an earlier IWDG reset) is weaker evidence; the
-    // uptime check above still shows this reset happened.
-    std::printf("     RT reset: uptime %u ms, %u ms after the hang; RCC_CSR 0x%08X -> "
-                "0x%08X, IWDGRSTF set%s\n",
+    uint32_t csr = 0u;
+    s = read_u32(client, kRccCsr, csr);
+    if (s != Status::Ok) {
+        std::printf("  3. FAILED: reading RCC_CSR: %s\n", status_to_string(s));
+        return s;
+    }
+    if ((csr & kResetFlags) != 0u) {
+        std::printf("  3. FAILED: RCC_CSR=0x%08X still holds reset flags -- init_rt() "
+                    "did not clear them\n", static_cast<unsigned>(csr));
+        return Status::HandlerError;
+    }
+    std::printf("     RT reset: uptime %u ms, %u ms after the hang; reset cause %s -> %s "
+                "(flags 0x%03X), RCC_CSR flags cleared\n",
                 static_cast<unsigned>(uptime), static_cast<unsigned>(hung_for),
-                static_cast<unsigned>(csr_before), static_cast<unsigned>(csr_after),
-                (csr_before & kIwdgRstf) ? " (was already set before)" : "");
+                ResetCause::name(ResetCause::primary(cause_before)),
+                ResetCause::name(ResetCause::primary(cause)),
+                static_cast<unsigned>(cause));
     std::printf("  3. hung RT recovered by the IWDG    PASS\n");
     return Status::Ok;
 }

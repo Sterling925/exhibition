@@ -751,3 +751,44 @@ fn t13() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+
+/// t14
+///
+/// Verify the BC client reads the RT's reset cause: `common/reset_cause.h`
+/// ships, `rt_client.h` declares `get_reset_cause`, `rt_client.cpp` sends
+/// GET_RESET_CAUSE as a read and rejects a short response, and the generated
+/// `main.cpp` prints the decoded cause at startup.
+#[test]
+fn t14() {
+    let devices = rich_fixture();
+    let transport = rt_transport();
+    let art = build_artifacts(&devices, &transport).unwrap();
+
+    let tmp = unique_tmp_dir("exhibition_bc_t14");
+    std::fs::create_dir_all(&tmp).expect("mkdir");
+    write_bc_project(&tmp, &art.slots, &transport, &art.manifest_files, art.fingerprint)
+        .unwrap();
+    let project = tmp.join(BC_OUTPUT_DIR_NAME);
+
+    assert!(project.join("common").join("reset_cause.h").is_file(),
+            "reset_cause.h ships with the BC");
+
+    let header = std::fs::read_to_string(project.join("rt_client.h")).unwrap();
+    assert!(header.contains("#include \"common/reset_cause.h\""));
+    assert!(header.contains("    Status get_reset_cause(uint32_t& cause_out);"));
+
+    let source = std::fs::read_to_string(project.join("rt_client.cpp")).unwrap();
+    let get = &source[source.find("Status RtClient::get_reset_cause(").expect("defined")..];
+    let get = &get[..get.find("\n}\n").expect("end of get_reset_cause")];
+    assert!(get.contains("req.cmd_inline[0] = static_cast<uint8_t>(SystemCmd::GetResetCause);"));
+    assert!(get.contains("req.is_read      = true;"), "a read");
+    assert!(get.contains("if (got < ResetCause::kRespBytes) {\n        return Status::HandlerError;"),
+            "a short response is an error:\n{}", get);
+
+    let main = std::fs::read_to_string(project.join("main.cpp")).unwrap();
+    assert!(main.contains("if (client.get_reset_cause(reset_cause) == Status::Ok) {"));
+    assert!(main.contains("ResetCause::name(ResetCause::primary(reset_cause))"));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

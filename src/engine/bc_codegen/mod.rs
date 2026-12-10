@@ -264,7 +264,8 @@ fn render_rt_client_header(slots: &[DeviceSlot]) -> String {
     s.push_str("#include \"communication/i_frame_transport.h\"\n");
     s.push_str("#include \"communication/scheduler.h\"\n");
     s.push_str("#include \"communication/sync.h\"\n");
-    s.push_str("#include \"communication/comms_watchdog.h\"\n\n");
+    s.push_str("#include \"communication/comms_watchdog.h\"\n");
+    s.push_str("#include \"common/reset_cause.h\"\n\n");
 
     s.push_str("class Logger; // host/logger.h\n\n");
 
@@ -394,6 +395,13 @@ fn render_rt_client_header(slots: &[DeviceSlot]) -> String {
     s.push_str("    /// @brief System handler: read the RT's running count of inbound messages\n");
     s.push_str("    ///        that failed due to a timeout or a CRC / malformed-frame error.\n");
     s.push_str("    Status get_message_fault_counter(uint32_t& count_out);\n\n");
+    s.push_str("    /// @brief System handler: read why the RT last reset, as ResetCause bits\n");
+    s.push_str("    ///        (common/reset_cause.h). The RT records it once at boot and\n");
+    s.push_str("    ///        clears the chip's reset flags, so it describes only the most\n");
+    s.push_str("    ///        recent reset. Several bits are usually set; use\n");
+    s.push_str("    ///        ResetCause::primary() for the most specific one and\n");
+    s.push_str("    ///        ResetCause::name() to print it.\n");
+    s.push_str("    Status get_reset_cause(uint32_t& cause_out);\n\n");
     s.push_str("    /// @brief System handler: trigger a soft reset of the RT.\n");
     s.push_str("    ///        The RT sends a write-ack then resets via HAL_NVIC_SystemReset.\n");
     s.push_str("    Status soft_reset();\n\n");
@@ -1064,6 +1072,7 @@ fn render_system_handler_impl(slots: &[DeviceSlot]) -> String {
     let rm_op  = format!("static_cast<uint8_t>({})", sys_cmd_enum_expr("READ_MEMORY"));
     let we_op  = format!("static_cast<uint8_t>({})", sys_cmd_enum_expr("COMMS_WATCHDOG_ENABLE"));
     let wd_op  = format!("static_cast<uint8_t>({})", sys_cmd_enum_expr("COMMS_WATCHDOG_DISABLE"));
+    let rc_op  = format!("static_cast<uint8_t>({})", sys_cmd_enum_expr("GET_RESET_CAUSE"));
     let mut s = String::new();
     s.push_str("Status RtClient::get_api_fingerprint(uint32_t& fingerprint_out)\n");
     s.push_str("{\n");
@@ -1298,6 +1307,34 @@ fn render_system_handler_impl(slots: &[DeviceSlot]) -> String {
     s.push_str("            | (static_cast<uint32_t>(resp[3]) << 24);\n");
     s.push_str("    }\n");
     s.push_str("    return s;\n");
+    s.push_str("}\n");
+    s.push_str("\n\n");
+    s.push_str("Status RtClient::get_reset_cause(uint32_t& cause_out)\n");
+    s.push_str("{\n");
+    s.push_str("    Request req{};\n");
+    s.push_str(&format!("    req.sub_address  = {};\n", sa));
+    s.push_str("    req.priority     = MessagePriorities::Low;\n");
+    s.push_str("    req.is_read      = true;\n");
+    s.push_str(&format!("    req.cmd_inline[0] = {};\n", rc_op));
+    s.push_str("    stage_inline_cmd(req, 1u);\n");
+    s.push_str("    req.resp_buf_max = 16u;\n");
+    s.push_str("    req.resp_ext     = nullptr;\n");
+    s.push('\n');
+    s.push_str("    uint8_t  resp[16] = {0};\n");
+    s.push_str("    uint32_t got      = 0u;\n");
+    s.push_str("    const Status s = run_one(m_bc, m_clock, req, resp, sizeof(resp), &got, m_log);\n");
+    s.push_str("    if (s != Status::Ok) {\n");
+    s.push_str("        return s;\n");
+    s.push_str("    }\n");
+    s.push_str("    if (got < ResetCause::kRespBytes) {\n");
+    s.push_str("        return Status::HandlerError;   // short response\n");
+    s.push_str("    }\n");
+    s.push_str("    cause_out =\n");
+    s.push_str("          (static_cast<uint32_t>(resp[0]))\n");
+    s.push_str("        | (static_cast<uint32_t>(resp[1]) <<  8)\n");
+    s.push_str("        | (static_cast<uint32_t>(resp[2]) << 16)\n");
+    s.push_str("        | (static_cast<uint32_t>(resp[3]) << 24);\n");
+    s.push_str("    return Status::Ok;\n");
     s.push_str("}\n");
     s.push_str("\n\n");
     s.push_str("Status RtClient::soft_reset()\n");
@@ -2403,6 +2440,18 @@ fn render_example_sequence(
     s.push_str("    uint16_t count = 0;\n");
     s.push_str("    if (client.get_device_count(count) == Status::Ok) {\n");
     s.push_str("        std::printf(\"RT reports %u registered devices.\\n\", count);\n");
+    s.push_str("    }\n\n");
+    s.push_str("    // Why the RT last reset: the most specific cause, then every flag set.\n");
+    s.push_str("    uint32_t reset_cause = 0u;\n");
+    s.push_str("    if (client.get_reset_cause(reset_cause) == Status::Ok) {\n");
+    s.push_str("        std::printf(\"Last RT reset: %s (flags:\",\n");
+    s.push_str("                    ResetCause::name(ResetCause::primary(reset_cause)));\n");
+    s.push_str("        for (uint32_t bit = 1u; (bit & ResetCause::kAll) != 0u; bit <<= 1) {\n");
+    s.push_str("            if ((reset_cause & bit) != 0u) {\n");
+    s.push_str("                std::printf(\" %s\", ResetCause::name(bit));\n");
+    s.push_str("            }\n");
+    s.push_str("        }\n");
+    s.push_str("        std::printf(\"%s)\\n\", (reset_cause == 0u) ? \" none\" : \"\");\n");
     s.push_str("    }\n\n");
 
     s.push_str("    // PTP-style time sync: run the exchange a few times to let the RT's\n");
