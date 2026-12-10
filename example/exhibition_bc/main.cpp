@@ -72,10 +72,7 @@ int main(int argc, char** argv)
     RtClient client(transport, clock, logger);
 
     /* USER CODE BEGIN Init */
-    // Reset to get systick closer to local zero point.
-    client.soft_reset();
-    // Wait for RT to reboot
-    delay(1000);
+
     /* USER CODE END Init */
 
     const Status fps = client.verify_fingerprint();
