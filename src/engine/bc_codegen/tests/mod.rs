@@ -668,3 +668,41 @@ fn t11() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+
+/// t12
+///
+/// Verify the generated `main.cpp` time-sync summary does not print the SysTick
+/// reload: `reload_ticks()` is only filled by `sync_adjust()`, which the
+/// generated sequence never calls, so the value would always read 0. The
+/// accessor's doc must say the same.
+#[test]
+fn t12() {
+    let devices = rich_fixture();
+    let transport = rt_transport();
+    let art = build_artifacts(&devices, &transport).unwrap();
+
+    let tmp = unique_tmp_dir("exhibition_bc_t12");
+    std::fs::create_dir_all(&tmp).expect("mkdir");
+    write_bc_project(&tmp, &art.slots, &transport, &art.manifest_files, art.fingerprint)
+        .unwrap();
+    let project = tmp.join(BC_OUTPUT_DIR_NAME);
+
+    let main = std::fs::read_to_string(project.join("main.cpp")).unwrap();
+    assert!(main.contains("path delay = %.3f (units 1e-%u s)\\n\""),
+            "the summary still prints offset and path delay");
+    let code: Vec<&str> = main.lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .collect();
+    assert!(!code.iter().any(|l| l.contains("reload_ticks()") || l.contains("systick reload")),
+            "the generated sequence must not print the never-read reload");
+    assert!(!code.iter().any(|l| l.contains("sync_adjust(")),
+            "the generated sequence must not step the RT's reload");
+
+    let header = std::fs::read_to_string(project.join("rt_client.h")).unwrap();
+    assert!(header.contains("0 until the first\n    ///        successful sync_adjust()"),
+            "reload_ticks() doc names sync_adjust() as its source");
+    assert!(!header.contains("0 until has_sync()."), "stale doc removed");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

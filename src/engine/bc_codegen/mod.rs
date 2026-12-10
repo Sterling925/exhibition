@@ -438,7 +438,8 @@ fn render_rt_client_header(slots: &[DeviceSlot]) -> String {
     s.push_str("    ///        Meaningful only once has_sync() is true.\n");
     s.push_str("    double path_delay_units() const { return m_path_delay; }\n\n");
     s.push_str("    /// @brief SysTick reload (full tick count) the RT last programmed to\n");
-    s.push_str("    ///        discipline its tick rate onto the BC. 0 until has_sync().\n");
+    s.push_str("    ///        discipline its tick rate onto the BC. 0 until the first\n");
+    s.push_str("    ///        successful sync_adjust(); sync_once() does not read it.\n");
     s.push_str("    uint32_t reload_ticks() const { return m_reload_ticks; }\n\n");
     s.push_str("    /// @brief Time-unit code the sync estimates are expressed in\n");
     s.push_str("    ///        (negative power of ten; milliseconds == 3).\n");
@@ -2360,12 +2361,13 @@ fn render_example_sequence(
     s.push_str("        }\n");
     s.push_str("        delay(50);\n");
     s.push_str("    }\n");
+    s.push_str("    // The SysTick reload is not shown here: reload_ticks() stays 0 until\n");
+    s.push_str("    // the first client.sync_adjust(), which also steps the RT's reload,\n");
+    s.push_str("    // so when to call it is left to the user sequence.\n");
     s.push_str("    if (client.has_sync()) {\n");
-    s.push_str("        std::printf(\"Time sync: offset = %.3f, path delay = %.3f (units 1e-%u s), \"\n");
-    s.push_str("                    \"systick reload = %u\\n\",\n");
+    s.push_str("        std::printf(\"Time sync: offset = %.3f, path delay = %.3f (units 1e-%u s)\\n\",\n");
     s.push_str("                    client.clock_offset_units(), client.path_delay_units(),\n");
-    s.push_str("                    static_cast<unsigned>(client.sync_units()),\n");
-    s.push_str("                    static_cast<unsigned>(client.reload_ticks()));\n");
+    s.push_str("                    static_cast<unsigned>(client.sync_units()));\n");
     s.push_str("    }\n\n");
 
     // Per-IOC stamped examples: one per kind seen, against the first

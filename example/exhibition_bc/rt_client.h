@@ -351,7 +351,8 @@ class RtClient {
     double path_delay_units() const { return m_path_delay; }
 
     /// @brief SysTick reload (full tick count) the RT last programmed to
-    ///        discipline its tick rate onto the BC. 0 until has_sync().
+    ///        discipline its tick rate onto the BC. 0 until the first
+    ///        successful sync_adjust(); sync_once() does not read it.
     uint32_t reload_ticks() const { return m_reload_ticks; }
 
     /// @brief Time-unit code the sync estimates are expressed in

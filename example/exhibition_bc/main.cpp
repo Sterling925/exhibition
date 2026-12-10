@@ -109,12 +109,13 @@ int main(int argc, char** argv)
         }
         delay(50);
     }
+    // The SysTick reload is not shown here: reload_ticks() stays 0 until
+    // the first client.sync_adjust(), which also steps the RT's reload,
+    // so when to call it is left to the user sequence.
     if (client.has_sync()) {
-        std::printf("Time sync: offset = %.3f, path delay = %.3f (units 1e-%u s), "
-                    "systick reload = %u\n",
+        std::printf("Time sync: offset = %.3f, path delay = %.3f (units 1e-%u s)\n",
                     client.clock_offset_units(), client.path_delay_units(),
-                    static_cast<unsigned>(client.sync_units()),
-                    static_cast<unsigned>(client.reload_ticks()));
+                    static_cast<unsigned>(client.sync_units()));
     }
 
     /* USER CODE BEGIN Sequence */
