@@ -378,6 +378,8 @@ fn rewrite_includes_for_rt(contents: &str) -> String {
          "#include \"rt/communication/phase_anchor.h\""),
         ("#include \"../communication/fault_counter.h\"",
          "#include \"rt/communication/fault_counter.h\""),
+        ("#include \"../communication/comms_watchdog.h\"",
+         "#include \"rt/communication/comms_watchdog.h\""),
         ("#include \"../communication/scheduler.h\"",
          "#include \"rt/communication/scheduler.h\""),
         ("#include \"../communication/clock_filter.h\"",
@@ -561,10 +563,13 @@ fn render_registry_source(slots: &[DeviceSlot], transport: &TransportChoice) -> 
     // Smooths the BC time offset so now_bc_ms() glides toward the BC clock instead
     // of stepping at every SYNC_FINAL.
     s.push_str("static OffsetSmoother g_offset_smoother;\n");
+    // Armed / disarmed over the wire by the system handler; polled by tick_rt().
+    s.push_str("static CommsWatchdog g_comms_watchdog;\n");
     s.push_str(&format!(
-        "static SystemHandler g_system_handler({}, g_clock, g_fault_counter, g_offset_smoother);\n",
+        "static SystemHandler g_system_handler({}, g_clock, g_fault_counter,\n",
         slots.len()
     ));
+    s.push_str("                                      g_offset_smoother, g_comms_watchdog);\n");
     s.push('\n');
 
     // Per-device handler instances.
@@ -619,6 +624,12 @@ fn render_registry_source(slots: &[DeviceSlot], transport: &TransportChoice) -> 
     s.push_str("    g_rt.tick();\n");
     s.push_str("    if (g_system_handler.reset_pending()) {\n");
     s.push_str("        HAL_Delay(10);\n");
+    s.push_str("        HAL_NVIC_SystemReset();\n");
+    s.push_str("    }\n");
+    s.push_str("    // Communication watchdog: once armed by COMMS_WATCHDOG_ENABLE, a BC\n");
+    s.push_str("    // silent for longer than the limit resets the MCU, returning every\n");
+    s.push_str("    // peripheral to its power-on / .ioc default state.\n");
+    s.push_str("    if (g_comms_watchdog.expired(g_clock.now_ms(), g_rt.last_activity_ms())) {\n");
     s.push_str("        HAL_NVIC_SystemReset();\n");
     s.push_str("    }\n");
     s.push_str("}\n");
@@ -959,6 +970,19 @@ fn render_integration_guide(
         "Call `tick_rt()` as often as you can afford. It is non-blocking and returns \
          immediately when the transport has no pending bytes; long stretches between \
          calls translate directly into request latency on the bus.\n",
+    );
+    s.push('\n');
+    s.push_str(
+        "`tick_rt()` also carries out the two RT-initiated resets: the BC's \
+         `soft_reset()`, and the communication watchdog. Once the BC calls \
+         `comms_watchdog_enable(limit_ms)`, it must send some command at least once \
+         every `limit_ms`; if it goes silent for longer (process ended, cable pulled), \
+         `tick_rt()` calls `HAL_NVIC_SystemReset()` so every peripheral returns to its \
+         power-on / `.ioc` default state instead of holding the last commanded one. \
+         `comms_watchdog_disable()` ends the requirement, and a reset always comes \
+         back with the watchdog disabled. The check only runs inside `tick_rt()`, so \
+         it cannot catch a main loop or handler that hangs; that needs a hardware \
+         watchdog.\n",
     );
     s.push('\n');
 

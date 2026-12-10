@@ -20,11 +20,13 @@
 
 
 SystemHandler::SystemHandler(uint16_t device_count, IClock& clock,
-                             const FaultCounter& fault_counter, OffsetSmoother& smoother)
+                             const FaultCounter& fault_counter, OffsetSmoother& smoother,
+                             CommsWatchdog& comms_watchdog)
     : m_device_count(device_count)
     , m_clock(clock)
     , m_fault_counter(fault_counter)
     , m_smoother(smoother)
+    , m_comms_watchdog(comms_watchdog)
     , m_rx_time_source(nullptr)
     , m_filter()
     , m_last_filter_epoch(0)
@@ -261,6 +263,29 @@ Status SystemHandler::handle(const MessageHeader& cmd_header,
             }
             resp_len_out = length;
             assert(resp_len_out <= resp_buf_max);   // invariant after the size check
+            return Status::Ok;
+        }
+        case SystemCmd::CommsWatchdogEnable: {
+            // Command payload: [opcode, uint32 limit_ms (LE)]. Write-only.
+            if (cmd_header.get_size_bytes() < CommsWatchdog::kEnableCmdBytes) {
+                if (resp_buf_max >= 1) {
+                    resp_buf[0] = 0xE0;   // malformed / short payload
+                    resp_len_out = 1;
+                }
+                return Status::HandlerError;
+            }
+            const uint32_t limit_ms = extract_u32_le(cmd_payload + 1);
+            if (!m_comms_watchdog.enable(limit_ms)) {
+                if (resp_buf_max >= 1) {
+                    resp_buf[0] = 0xE1;   // limit out of range
+                    resp_len_out = 1;
+                }
+                return Status::HandlerError;
+            }
+            return Status::Ok;
+        }
+        case SystemCmd::CommsWatchdogDisable: {
+            m_comms_watchdog.disable();
             return Status::Ok;
         }
         case SystemCmd::GetMessageFaultCounter: {

@@ -13,6 +13,7 @@
 #include "../communication/phase_anchor.h"
 #include "../communication/clock_filter.h"
 #include "../communication/fault_counter.h"
+#include "../communication/comms_watchdog.h"
 
 class RemoteTerminal;
 
@@ -97,6 +98,19 @@ class RemoteTerminal;
 ///                             current max response frame (resp_buf_max) or if
 ///                             `address + length` would wrap past the 32-bit
 ///                             range, and with 0xE0 on a short payload.
+///   - 0x0C COMMS_WATCHDOG_ENABLE : arms (or re-arms) the communication
+///                             watchdog. Command payload is [opcode, uint32
+///                             limit_ms (LE)]; from then on the BC must send
+///                             some valid traffic at least once every limit_ms
+///                             or the RT main loop resets the MCU (see
+///                             `comms_watchdog.h`). Rejected with a one-byte
+///                             fault 0xE1 if limit_ms is outside
+///                             CommsWatchdog::kMinLimitMs..kMaxLimitMs (the
+///                             watchdog state is left unchanged), and 0xE0 on a
+///                             short payload. resp_payload: 0 (write-ack).
+///   - 0x0D COMMS_WATCHDOG_DISABLE : disarms the communication watchdog. Safe
+///                             to send when already disabled.
+///                             resp_payload: 0 (write-ack).
 /// All sync timestamps and results are expressed in the unit identified by the
 /// command's `units` byte (a negative power of ten; milliseconds == 3).
 /// Any other opcode is reported as a one-byte fault response.
@@ -113,8 +127,12 @@ class SystemHandler : public ISubAddressHandler {
     /// @param smoother Sliding-window estimator that fits the offset-vs-local-tick
     ///        line of successive syncs to recover both the BC offset and the clock
     ///        skew the RT applies via set_bc_discipline(). Must outlive *this.
+    /// @param comms_watchdog Communication watchdog armed / disarmed by
+    ///        COMMS_WATCHDOG_ENABLE / _DISABLE; the RT main loop polls it.
+    ///        Must outlive *this.
     SystemHandler(uint16_t device_count, IClock& clock,
-                  const FaultCounter& fault_counter, OffsetSmoother& smoother);
+                  const FaultCounter& fault_counter, OffsetSmoother& smoother,
+                  CommsWatchdog& comms_watchdog);
 
     Status handle(const MessageHeader& cmd_header,
                   uint8_t const* cmd_payload,
@@ -144,6 +162,7 @@ class SystemHandler : public ISubAddressHandler {
     IClock&             m_clock;
     const FaultCounter& m_fault_counter;
     OffsetSmoother&     m_smoother;
+    CommsWatchdog&      m_comms_watchdog;
     SyncState           m_sync;
     RemoteTerminal const* m_rx_time_source;   ///< Optional T2 source; may be null.
 

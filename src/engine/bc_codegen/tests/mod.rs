@@ -706,3 +706,47 @@ fn t12() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+
+/// t13
+///
+/// Verify the BC client exposes the communication watchdog: the header ships,
+/// `rt_client.h` declares `comms_watchdog_enable` / `comms_watchdog_disable`,
+/// and `rt_client.cpp` sends the matching system opcodes, checking the limit
+/// range locally with the same `CommsWatchdog::limit_valid` the RT uses.
+#[test]
+fn t13() {
+    let devices = rich_fixture();
+    let transport = rt_transport();
+    let art = build_artifacts(&devices, &transport).unwrap();
+
+    let tmp = unique_tmp_dir("exhibition_bc_t13");
+    std::fs::create_dir_all(&tmp).expect("mkdir");
+    write_bc_project(&tmp, &art.slots, &transport, &art.manifest_files, art.fingerprint)
+        .unwrap();
+    let project = tmp.join(BC_OUTPUT_DIR_NAME);
+
+    assert!(project.join("communication").join("comms_watchdog.h").is_file(),
+            "comms_watchdog.h ships with the BC");
+
+    let header = std::fs::read_to_string(project.join("rt_client.h")).unwrap();
+    assert!(header.contains("#include \"communication/comms_watchdog.h\""));
+    assert!(header.contains("    Status comms_watchdog_enable(uint32_t milliseconds_limit);"));
+    assert!(header.contains("    Status comms_watchdog_disable();"));
+
+    let source = std::fs::read_to_string(project.join("rt_client.cpp")).unwrap();
+    let enable = &source[source.find("Status RtClient::comms_watchdog_enable(").expect("enable defined")..];
+    let enable = &enable[..enable.find("\n}\n").expect("end of enable")];
+    assert!(enable.contains("if (!CommsWatchdog::limit_valid(milliseconds_limit)) {"));
+    assert!(enable.contains("req.cmd_inline[0] = static_cast<uint8_t>(SystemCmd::CommsWatchdogEnable);"));
+    assert!(enable.contains("emplace_u32_le(req.cmd_inline + 1, milliseconds_limit);"));
+    assert!(enable.contains("stage_inline_cmd(req, CommsWatchdog::kEnableCmdBytes);"));
+    assert!(enable.contains("req.is_read      = false;"), "enable is a write");
+
+    let disable = &source[source.find("Status RtClient::comms_watchdog_disable()").expect("disable defined")..];
+    let disable = &disable[..disable.find("\n}\n").expect("end of disable")];
+    assert!(disable.contains("req.cmd_inline[0] = static_cast<uint8_t>(SystemCmd::CommsWatchdogDisable);"));
+    assert!(disable.contains("req.is_read      = false;"), "disable is a write");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

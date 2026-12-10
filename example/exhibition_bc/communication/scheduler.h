@@ -325,6 +325,17 @@ class RemoteTerminal {
     ///        command being handled; time sync uses it as the receive stamp.
     uint32_t cmd_header_rx_ms() const { return m_cmd_rx_ms; }
 
+    /// @brief Clock time (IClock::now_ms) of the most recent bus activity: the
+    ///        arrival of a valid (header-CRC-good) header, or a handler
+    ///        finishing a command. 0 until the first valid header.
+    /// @details The communication watchdog measures BC silence from here.
+    ///          Restarting it when a handler finishes means a command that
+    ///          blocks longer than the watchdog limit (the BC is waiting, not
+    ///          silent) cannot trip it the moment its response goes out. Frames
+    ///          that fail the header CRC do not count, so line noise on a
+    ///          disconnected link cannot keep the RT alive.
+    uint32_t last_activity_ms() const { return m_last_activity_ms; }
+
     private:
 
     enum class RtState : uint8_t {
@@ -376,6 +387,7 @@ class RemoteTerminal {
     MessageHeader m_active_cmd_header;
     uint32_t      m_deadline_ms;
     uint32_t      m_cmd_rx_ms;    ///< Arrival time of the current command header.
+    uint32_t      m_last_activity_ms;   ///< See last_activity_ms().
     uint8_t       m_cmd_payload[kMaxPayloadBytes];
     uint8_t       m_resp_payload[kMaxPayloadBytes];
     uint32_t      m_resp_len;

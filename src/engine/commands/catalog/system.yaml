@@ -162,3 +162,30 @@ commands:
       bytes: "len"
       fields:
         - data: uint8_t[]
+  # Communication watchdog (see comms_watchdog.h). ENABLE arms it: from then on
+  # the BC must send some valid traffic -- any command -- at least once every
+  # limit_ms, or the RT resets via HAL_NVIC_SystemReset() so its peripherals
+  # return to their power-on defaults. Sending ENABLE again re-arms it with the
+  # new limit. limit_ms must be 100..0x7FFFFFFF; anything else is rejected with
+  # a one-byte fault (0xE1). DISABLE ends the requirement and is safe to send
+  # when already disabled. Both are write-only (size-0 write-ack). A reset always
+  # comes back with the watchdog disabled.
+  - name: COMMS_WATCHDOG_ENABLE
+    opcode: "0x0C"
+    description: Arm the communication watchdog
+    cmd_payload:
+      bytes: "5"
+      fields:
+        - opcode: uint8_t
+        - limit_ms: uint32_t
+    resp_payload:
+      bytes: "0"
+  - name: COMMS_WATCHDOG_DISABLE
+    opcode: "0x0D"
+    description: Disarm the communication watchdog
+    cmd_payload:
+      bytes: "1"
+      fields:
+        - opcode: uint8_t
+    resp_payload:
+      bytes: "0"

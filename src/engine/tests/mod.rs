@@ -1754,3 +1754,44 @@ fn t46() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+
+/// t47
+///
+/// Verify the communication watchdog is wired into the generated RT: the
+/// header ships, the system handler receives the shared `CommsWatchdog`, and
+/// `tick_rt()` checks it against the RemoteTerminal's last bus activity after
+/// every `g_rt.tick()`, resetting the MCU when it has expired.
+#[test]
+fn t47() {
+    let devices = fixture_set();
+    let transport = TransportChoice::Uart {
+        bus_name: "USART1".to_string(),
+        hal_handle: "huart1".to_string(),
+        baud_rate: None,
+    };
+    let tmp = unique_tmp_dir("exhibition_engine_t47");
+    std::fs::create_dir_all(&tmp).expect("mkdir");
+    let art = build_artifacts(&devices, &transport).expect("build_artifacts");
+    generate_rt(&art, &transport, &tmp).expect("generate_rt should succeed");
+
+    let header = tmp.join(INC_DIR_REL).join("communication").join("comms_watchdog.h");
+    assert!(header.is_file(), "comms_watchdog.h is emitted at {}", header.display());
+    let sys_h = std::fs::read_to_string(tmp.join(INC_DIR_REL).join("system").join("system_handler.h")).unwrap();
+    assert!(sys_h.contains("#include \"rt/communication/comms_watchdog.h\""),
+            "system_handler.h includes the watchdog through the rt/ prefix");
+
+    let registry = std::fs::read_to_string(tmp.join(SRC_DIR_REL).join("device_registry.cpp")).unwrap();
+    assert!(registry.contains("static CommsWatchdog g_comms_watchdog;"), "watchdog instance:\n{}", registry);
+    assert!(registry.contains("g_offset_smoother, g_comms_watchdog);"),
+            "system handler receives the watchdog:\n{}", registry);
+
+    let tick = &registry[registry.find("void tick_rt()").expect("tick_rt defined")..];
+    let rt_tick = tick.find("g_rt.tick();").expect("tick_rt ticks the RT");
+    let check = tick
+        .find("if (g_comms_watchdog.expired(g_clock.now_ms(), g_rt.last_activity_ms())) {\n        HAL_NVIC_SystemReset();")
+        .expect("tick_rt resets when the watchdog expires");
+    assert!(check > rt_tick, "the watchdog is checked after the RT has processed new traffic");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

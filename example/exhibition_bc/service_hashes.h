@@ -13,7 +13,7 @@
 ///          returned at runtime by the universal GET_SERVICE_HASH command
 ///          (opcode 0x00) on every sub-address of that kind.
 
-constexpr uint32_t kServiceHashSystem = 0xD695D532u;
+constexpr uint32_t kServiceHashSystem = 0x70CD44D5u;
 constexpr uint32_t kServiceHashAdc = 0x051B7A24u;
 constexpr uint32_t kServiceHashCan = 0x1AD19012u;
 constexpr uint32_t kServiceHashDac = 0x5BFEBA42u;

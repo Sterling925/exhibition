@@ -233,6 +233,8 @@ char const* op_name(uint8_t sub_address, uint8_t opcode)
                 case 0x09: return "GET_MESSAGE_FAULT_COUNTER";
                 case 0x0A: return "SOFT_RESET";
                 case 0x0B: return "READ_MEMORY";
+                case 0x0C: return "COMMS_WATCHDOG_ENABLE";
+                case 0x0D: return "COMMS_WATCHDOG_DISABLE";
                 default: return "UNKNOWN";
             }
         case 2: // adc
@@ -1448,6 +1450,47 @@ Status RtClient::soft_reset()
     req.priority     = MessagePriorities::Medium;
     req.is_read      = false;
     req.cmd_inline[0] = static_cast<uint8_t>(SystemCmd::SoftReset);
+    stage_inline_cmd(req, 1u);
+    req.resp_buf_max = 0u;
+    req.resp_ext     = nullptr;
+    return run_one(m_bc, m_clock, req, nullptr, 0u, nullptr, m_log);
+}
+
+
+Status RtClient::comms_watchdog_enable(uint32_t milliseconds_limit)
+{
+    // Same range the RT enforces, checked here so a bad limit is reported
+    // clearly without a round trip.
+    if (!CommsWatchdog::limit_valid(milliseconds_limit)) {
+        char note[112];
+        std::snprintf(note, sizeof(note),
+                      "comms_watchdog_enable: limit %u ms outside %u..%u ms",
+                      static_cast<unsigned>(milliseconds_limit),
+                      static_cast<unsigned>(CommsWatchdog::kMinLimitMs),
+                      static_cast<unsigned>(CommsWatchdog::kMaxLimitMs));
+        m_log.line("ERROR", note);
+        return Status::HandlerError;
+    }
+    Request req{};
+    req.sub_address  = static_cast<uint8_t>(SubAddress::System);
+    req.priority     = MessagePriorities::Medium;
+    req.is_read      = false;
+    req.cmd_inline[0] = static_cast<uint8_t>(SystemCmd::CommsWatchdogEnable);
+    emplace_u32_le(req.cmd_inline + 1, milliseconds_limit);
+    stage_inline_cmd(req, CommsWatchdog::kEnableCmdBytes);
+    req.resp_buf_max = 0u;
+    req.resp_ext     = nullptr;
+    return run_one(m_bc, m_clock, req, nullptr, 0u, nullptr, m_log);
+}
+
+
+Status RtClient::comms_watchdog_disable()
+{
+    Request req{};
+    req.sub_address  = static_cast<uint8_t>(SubAddress::System);
+    req.priority     = MessagePriorities::Medium;
+    req.is_read      = false;
+    req.cmd_inline[0] = static_cast<uint8_t>(SystemCmd::CommsWatchdogDisable);
     stage_inline_cmd(req, 1u);
     req.resp_buf_max = 0u;
     req.resp_ext     = nullptr;

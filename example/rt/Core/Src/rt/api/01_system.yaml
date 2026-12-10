@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # SPDX-FileCopyrightText: 2026 https://github.com/Sterling925
 version: 1
-fingerprint: 0xBB53B832
+fingerprint: 0xCA468F41
 sub_address: 1
 name: system
 description: System handler (API fingerprint, device count)
 type: system
-service_hash: 0xD695D532
+service_hash: 0x70CD44D5
 commands:
   - opcode: 0x00
     name: GET_SERVICE_HASH
@@ -138,3 +138,22 @@ commands:
       bytes: len
       fields:
         - data: uint8_t[]
+  - opcode: 0x0C
+    name: COMMS_WATCHDOG_ENABLE
+    description: Arm the communication watchdog
+    cmd_payload:
+      bytes: 5
+      fields:
+        - opcode: uint8_t
+        - limit_ms: uint32_t
+    resp_payload:
+      bytes: 0
+  - opcode: 0x0D
+    name: COMMS_WATCHDOG_DISABLE
+    description: Disarm the communication watchdog
+    cmd_payload:
+      bytes: 1
+      fields:
+        - opcode: uint8_t
+    resp_payload:
+      bytes: 0

@@ -36,8 +36,39 @@ extern HAL_StatusTypeDef g_hal_adc_poll_result;
 /// Configurable value returned by HAL_ADC_GetValue() — set in each test case.
 extern uint32_t g_hal_adc_value;
 
+/// F2/F4/F7-style channel configuration: no SingleDiff / OffsetNumber, and
+/// ADC_REGULAR_RANK_1 undefined, so the handler takes the plain rank-number path.
+typedef struct {
+    uint32_t Channel;
+    uint32_t Rank;
+    uint32_t SamplingTime;
+} ADC_ChannelConfTypeDef;
+
+/// Configurable return value for HAL_ADC_ConfigChannel() — set in each test case.
+extern HAL_StatusTypeDef g_hal_adc_config_result;
+
+/// Last configuration passed to HAL_ADC_ConfigChannel().
+extern ADC_ChannelConfTypeDef g_hal_adc_last_config;
+
+/// Number of HAL_ADC_ConfigChannel() / HAL_ADC_Start() calls.
+extern uint32_t g_hal_adc_config_calls;
+extern uint32_t g_hal_adc_start_calls;
+
+/// g_hal_adc_config_calls as it stood at the most recent HAL_ADC_Start(), so a
+/// test can check the channel was selected before the conversion began.
+extern uint32_t g_hal_adc_config_calls_at_start;
+
+inline HAL_StatusTypeDef HAL_ADC_ConfigChannel(ADC_HandleTypeDef*, ADC_ChannelConfTypeDef* config)
+{
+    ++g_hal_adc_config_calls;
+    g_hal_adc_last_config = *config;
+    return g_hal_adc_config_result;
+}
+
 inline HAL_StatusTypeDef HAL_ADC_Start(ADC_HandleTypeDef*)
 {
+    ++g_hal_adc_start_calls;
+    g_hal_adc_config_calls_at_start = g_hal_adc_config_calls;
     return g_hal_adc_start_result;
 }
 

@@ -91,6 +91,16 @@ exhibition_test(test_clock_filter
     "${CPP}/communication/sync.cpp"
     "${CPP}/common/helper_functions.cpp")
 
+# Communication watchdog: the header-only CommsWatchdog plus a real
+# BusController <-> RemoteTerminal pair with the real SystemHandler.
+exhibition_test(test_comms_watchdog
+    "${CPP}/communication/sync.cpp"
+    "${CPP}/communication/scheduler.cpp"
+    "${CPP}/communication/message_header.cpp"
+    "${CPP}/system/system_handler.cpp"
+    "${CPP}/common/helper_functions.cpp"
+    "${CPP}/common/crc.cpp")
+
 exhibition_test(test_adc_handler
     "${CPP}/devices/adc/adc_handler.cpp"
     "${CPP}/common/helper_functions.cpp"

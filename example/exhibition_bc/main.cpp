@@ -33,6 +33,7 @@
 #include "user/mems.h"
 #include "user/rtc.h"
 #include "user/systick_sync.h"
+#include "user/wdog_test.h"
 
 /* USER CODE END Includes */
 
@@ -128,6 +129,11 @@ int main(int argc, char** argv)
     // and PD13 -> PB1, then exits.
     if (argc >= 4 && std::strcmp(argv[3], "adc") == 0) {
         return (adc_test_run(client, 50) == Status::Ok) ? 0 : 4;
+    }
+    // Comms watchdog check: `exhibition_bc <dev> <baud> wdog` uses the PB4 -> PD10
+    // jumper; the RT resets during the test and the port is reopened.
+    if (argc >= 4 && std::strcmp(argv[3], "wdog") == 0) {
+        return (wdog_test_run(client, serial, dev, baud) == Status::Ok) ? 0 : 4;
     }
 
     MemsConfig mems_cfg;

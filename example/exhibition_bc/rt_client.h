@@ -20,6 +20,7 @@
 #include "communication/i_frame_transport.h"
 #include "communication/scheduler.h"
 #include "communication/sync.h"
+#include "communication/comms_watchdog.h"
 
 class Logger; // host/logger.h
 
@@ -302,6 +303,21 @@ class RtClient {
     /// @brief System handler: trigger a soft reset of the RT.
     ///        The RT sends a write-ack then resets via HAL_NVIC_SystemReset.
     Status soft_reset();
+
+    /// @brief System handler: arm (or re-arm) the RT's communication watchdog.
+    /// @details From then on this client must send some command -- any one,
+    ///          e.g. get_sys_tick() -- at least once every
+    ///          @p milliseconds_limit, or the RT resets itself
+    ///          (HAL_NVIC_SystemReset), returning its peripherals to their
+    ///          power-on defaults. Over USB CDC the RT then re-enumerates, so
+    ///          the serial port must be reopened. A limit outside
+    ///          CommsWatchdog::kMinLimitMs..kMaxLimitMs (100 ms .. ~24.8 days)
+    ///          is rejected locally with Status::HandlerError (and by the RT).
+    Status comms_watchdog_enable(uint32_t milliseconds_limit);
+
+    /// @brief System handler: disarm the RT's communication watchdog, ending
+    ///        the requirement to keep sending. Safe when already disarmed.
+    Status comms_watchdog_disable();
 
     /// @brief System handler: read @p len bytes of RT memory starting at
     ///        @p address into @p data_out. @p len must not exceed the RT's

@@ -280,12 +280,13 @@ struct SyncRig {
     FaultCounter  rt_fc;
     RemoteTerminal rt;
     OffsetSmoother smoother;
+    CommsWatchdog  wdog;
     SystemHandler  sys;
 
     SyncRig()
         : bc(tb, bc_clock)
         , rt(tr, rt_clock, rt_fc)
-        , sys(0, rt_clock, rt_fc, smoother)
+        , sys(0, rt_clock, rt_fc, smoother, wdog)
     {
         tb.peer = &tr;
         tr.peer = &tb;

@@ -601,6 +601,7 @@ RemoteTerminal::RemoteTerminal(IFrameTransport& transport, IClock& clock, FaultC
     , m_state(RtState::Idle)
     , m_deadline_ms(0)
     , m_cmd_rx_ms(0)
+    , m_last_activity_ms(0)
     , m_resp_len(0)
 {
     for (uint8_t i = 0; i < kMaxSubAddresses; ++i) {
@@ -705,6 +706,9 @@ void RemoteTerminal::dispatch_command(uint32_t now)
                        m_resp_payload, sizeof(m_resp_payload),
                        m_resp_len);
     }
+    // Restart the watchdog window after a (possibly slow) handler: the BC was
+    // waiting for this response, not silent.
+    m_last_activity_ms = m_clock.now_ms();
 
     if (hs != Status::Ok) {
         // Tag handler detail with the App fault domain before sizing, so the
@@ -786,6 +790,8 @@ void RemoteTerminal::tick()
         // system handler uses it as the time-sync receive stamp (T2), so the
         // ack and payload legs stay out of the measured forward path.
         m_cmd_rx_ms = m_clock.now_ms();
+        // Any valid header is bus activity for the communication watchdog.
+        m_last_activity_ms = m_cmd_rx_ms;
 
         // Fault frame inbound from BC: resync signal. Drop any in-flight
         // state and return to Idle without emitting an ack.
@@ -827,6 +833,8 @@ void RemoteTerminal::tick()
             Status hs = h->handle(hdr, nullptr,
                                   m_resp_payload, sizeof(m_resp_payload),
                                   m_resp_len);
+            // Restart the watchdog window after a (possibly slow) handler.
+            m_last_activity_ms = m_clock.now_ms();
             bool fault = (hs != Status::Ok);
             if (fault) {
                 // App-domain tag ahead of handler detail (see dispatch_command).

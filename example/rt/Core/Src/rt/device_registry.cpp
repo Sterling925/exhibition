@@ -43,7 +43,9 @@ extern "C" void exhibition_usb_rx(uint8_t const* buf, uint32_t len)
 static SysTickClock g_clock;
 static FaultCounter g_fault_counter;
 static OffsetSmoother g_offset_smoother;
-static SystemHandler g_system_handler(20, g_clock, g_fault_counter, g_offset_smoother);
+static CommsWatchdog g_comms_watchdog;
+static SystemHandler g_system_handler(20, g_clock, g_fault_counter,
+                                      g_offset_smoother, g_comms_watchdog);
 
 static AdcHandler g_adc_hadc1_ch1(&hadc1, ADC_CHANNEL_1, ADC_SAMPLETIME_3CYCLES, g_clock);
 static AdcHandler g_adc_hadc1_ch11(&hadc1, ADC_CHANNEL_11, ADC_SAMPLETIME_3CYCLES, g_clock);
@@ -112,6 +114,12 @@ void tick_rt()
     g_rt.tick();
     if (g_system_handler.reset_pending()) {
         HAL_Delay(10);
+        HAL_NVIC_SystemReset();
+    }
+    // Communication watchdog: once armed by COMMS_WATCHDOG_ENABLE, a BC
+    // silent for longer than the limit resets the MCU, returning every
+    // peripheral to its power-on / .ioc default state.
+    if (g_comms_watchdog.expired(g_clock.now_ms(), g_rt.last_activity_ms())) {
         HAL_NVIC_SystemReset();
     }
 }
