@@ -1140,11 +1140,15 @@ fn render_instance_decl(slot: &DeviceSlot) -> String {
             detail(slot, "port").unwrap_or("nullptr"),
             detail(slot, "pin_mask").unwrap_or("0")
         ),
+        // A sampling time is missing only when the `.ioc` configures no
+        // conversion on the ADC (synthetic fixtures); 0 is the shortest
+        // sampling time on every STM32 family.
         DeviceKind::Adc => format!(
-            "static AdcHandler g_{}({}, {}, g_clock);\n",
+            "static AdcHandler g_{}({}, {}, {}, g_clock);\n",
             slot.instance_name,
             detail(slot, "hal_handle").unwrap_or("nullptr"),
-            detail(slot, "channel").unwrap_or("0")
+            detail(slot, "channel").unwrap_or("0"),
+            detail(slot, "sampling_time").unwrap_or("0")
         ),
         DeviceKind::Dac => format!(
             "static DacHandler g_{}({}, {}, g_clock);\n",

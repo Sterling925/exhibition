@@ -25,7 +25,11 @@
 
 /* USER CODE BEGIN Includes */
 
+#include <cstring>
+
+#include "user/adc_test.h"
 #include "user/leds.h"
+#include "user/pwm_test.h"
 #include "user/mems.h"
 #include "user/rtc.h"
 #include "user/systick_sync.h"
@@ -114,6 +118,17 @@ int main(int argc, char** argv)
     }
 
     /* USER CODE BEGIN Sequence */
+    // PWM check: `exhibition_bc <dev> <baud> pwm` sweeps TIM3 CH1 (PB4),
+    // measured through a jumper from PB4 to PD10, then exits.
+    if (argc >= 4 && std::strcmp(argv[3], "pwm") == 0) {
+        return (pwm_test_run(client, 1000) == Status::Ok) ? 0 : 4;
+    }
+    // ADC check: `exhibition_bc <dev> <baud> adc` needs jumpers PD12 -> PB0
+    // and PD13 -> PB1, then exits.
+    if (argc >= 4 && std::strcmp(argv[3], "adc") == 0) {
+        return (adc_test_run(client, 50) == Status::Ok) ? 0 : 4;
+    }
+
     MemsConfig mems_cfg;
     if( mems_identify(client, mems_cfg)  != Status::Ok) 
     {

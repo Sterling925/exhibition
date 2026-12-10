@@ -14,12 +14,24 @@ pub struct Adc {
     channel: u8, // Channel number on the ADC peripheral (e.g. 3 for ADC1_IN3)
     name: String, // Programming name like "BATTERY_VOLTAGE"
     id: String, // Hardware identifier like "hadc1"
+    // HAL sampling-time constant for this channel (e.g.
+    // "ADC_SAMPLETIME_3CYCLES"), taken from the `.ioc`; `None` when the
+    // `.ioc` configures no conversion on this ADC (e.g. synthetic fixtures).
+    sampling_time: Option<String>,
 }
 
 
 impl Adc {
     pub fn new(pin: Gpio, channel: u8, name: String, id: String) -> Self {
-        Self { pin, channel, name, id }
+        Self { pin, channel, name, id, sampling_time: None }
+    }
+
+    /// Set the HAL sampling-time constant the handler programs for this
+    /// channel before each conversion. Returns `self` for builder-style
+    /// chaining.
+    pub fn with_sampling_time(mut self, sampling_time: Option<String>) -> Self {
+        self.sampling_time = sampling_time;
+        self
     }
 
     /// Get the input pin
@@ -40,6 +52,11 @@ impl Adc {
     /// Get hardware identifier
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    /// Get the HAL sampling-time constant, if the `.ioc` provided one
+    pub fn sampling_time(&self) -> Option<&str> {
+        self.sampling_time.as_deref()
     }
 
     /// Sanity check this definition

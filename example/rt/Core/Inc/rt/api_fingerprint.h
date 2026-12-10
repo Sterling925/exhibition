@@ -10,6 +10,6 @@
 /// @details Regenerated each time `exhibition` runs. The BC can
 ///          read this value via the system handler (sub-address 1,
 ///          opcode 0x01) and compare against its own copy.
-constexpr uint32_t kApiFingerprint = 0x4CC97AE5u;
+constexpr uint32_t kApiFingerprint = 0xBB53B832u;
 
 #endif // API_FINGERPRINT_H

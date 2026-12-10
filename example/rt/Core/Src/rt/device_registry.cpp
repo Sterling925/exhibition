@@ -43,10 +43,14 @@ extern "C" void exhibition_usb_rx(uint8_t const* buf, uint32_t len)
 static SysTickClock g_clock;
 static FaultCounter g_fault_counter;
 static OffsetSmoother g_offset_smoother;
-static SystemHandler g_system_handler(16, g_clock, g_fault_counter, g_offset_smoother);
+static SystemHandler g_system_handler(20, g_clock, g_fault_counter, g_offset_smoother);
 
-static AdcHandler g_adc_hadc1_ch1(&hadc1, 1, g_clock);
-static AdcHandler g_adc_hadc2_ch14(&hadc2, 14, g_clock);
+static AdcHandler g_adc_hadc1_ch1(&hadc1, ADC_CHANNEL_1, ADC_SAMPLETIME_3CYCLES, g_clock);
+static AdcHandler g_adc_hadc1_ch11(&hadc1, ADC_CHANNEL_11, ADC_SAMPLETIME_3CYCLES, g_clock);
+static AdcHandler g_adc_hadc1_ch8(&hadc1, ADC_CHANNEL_8, ADC_SAMPLETIME_3CYCLES, g_clock);
+static AdcHandler g_adc_hadc1_ch9(&hadc1, ADC_CHANNEL_9, ADC_SAMPLETIME_3CYCLES, g_clock);
+static AdcHandler g_adc_hadc2_ch14(&hadc2, ADC_CHANNEL_14, ADC_SAMPLETIME_3CYCLES, g_clock);
+static AdcHandler g_adc_hadc2_ch15(&hadc2, ADC_CHANNEL_15, ADC_SAMPLETIME_3CYCLES, g_clock);
 static CanHandler g_can_hcan1(&hcan1, g_clock);
 static DacHandler g_dac_hdac_ch1(&hdac, DAC_CHANNEL_1, g_clock);
 static GpioInputBankHandler g_gpio_in_bank_A(GPIOA, 0x0001, g_clock);
@@ -80,7 +84,11 @@ void init_rt()
     g_system_handler.set_rx_time_source(&g_rt);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::System), &g_system_handler, kServiceHashSystem);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::AdcHadc1Ch1), &g_adc_hadc1_ch1, kServiceHashAdc);
+    g_rt.register_handler(static_cast<uint8_t>(SubAddress::AdcHadc1Ch11), &g_adc_hadc1_ch11, kServiceHashAdc);
+    g_rt.register_handler(static_cast<uint8_t>(SubAddress::AdcHadc1Ch8), &g_adc_hadc1_ch8, kServiceHashAdc);
+    g_rt.register_handler(static_cast<uint8_t>(SubAddress::AdcHadc1Ch9), &g_adc_hadc1_ch9, kServiceHashAdc);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::AdcHadc2Ch14), &g_adc_hadc2_ch14, kServiceHashAdc);
+    g_rt.register_handler(static_cast<uint8_t>(SubAddress::AdcHadc2Ch15), &g_adc_hadc2_ch15, kServiceHashAdc);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::CanHcan1), &g_can_hcan1, kServiceHashCan);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::DacHdacCh1), &g_dac_hdac_ch1, kServiceHashDac);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::GpioInBankA), &g_gpio_in_bank_A, kServiceHashGpioIn);

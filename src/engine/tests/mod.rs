@@ -1711,3 +1711,46 @@ fn unique_tmp_dir(prefix: &str) -> PathBuf {
         .unwrap_or(0);
     root.join(format!("{}_{}_{}", prefix, std::process::id(), nanos))
 }
+
+
+/// t46
+///
+/// Verify each ADC handler is instantiated with its HAL channel constant and
+/// the sampling time the `.ioc` gave it, so the handler can select its own
+/// channel before every conversion. Two channels on one ADC get distinct
+/// constants; a channel without a known sampling time falls back to `0`
+/// (the shortest sampling time on every STM32 family).
+#[test]
+fn t46() {
+    let mut devices = fixture_set();
+    devices.adcs.clear();
+    for (pin, channel, sampling_time) in [
+        ("PB0", 8u8, Some("ADC_SAMPLETIME_3CYCLES")),
+        ("PB1", 9u8, Some("ADC_SAMPLETIME_480CYCLES")),
+        ("PC1", 11u8, None),
+    ] {
+        let gpio = Gpio::new(pin.to_string(), pin.to_string(), false);
+        devices.adcs.push(Adc::new(gpio, channel, pin.to_string(), "hadc1".to_string())
+            .with_sampling_time(sampling_time.map(str::to_string)));
+    }
+    let transport = TransportChoice::Uart {
+        bus_name: "USART1".to_string(),
+        hal_handle: "huart1".to_string(),
+        baud_rate: None,
+    };
+    let tmp = unique_tmp_dir("exhibition_engine_t46");
+    std::fs::create_dir_all(&tmp).expect("mkdir");
+    let art = build_artifacts(&devices, &transport).expect("build_artifacts");
+    generate_rt(&art, &transport, &tmp).expect("generate_rt should succeed");
+
+    let registry = std::fs::read_to_string(tmp.join(SRC_DIR_REL).join("device_registry.cpp")).unwrap();
+    for line in [
+        "static AdcHandler g_adc_hadc1_ch8(&hadc1, ADC_CHANNEL_8, ADC_SAMPLETIME_3CYCLES, g_clock);",
+        "static AdcHandler g_adc_hadc1_ch9(&hadc1, ADC_CHANNEL_9, ADC_SAMPLETIME_480CYCLES, g_clock);",
+        "static AdcHandler g_adc_hadc1_ch11(&hadc1, ADC_CHANNEL_11, 0, g_clock);",
+    ] {
+        assert!(registry.contains(line), "registry is missing `{}`:\n{}", line, registry);
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

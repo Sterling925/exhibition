@@ -132,7 +132,7 @@ pub fn parse_str_logged(content: &str, log: &mut GenLog) -> Result<DeviceSet, St
         .map(|m| Core::new(m.clone()));
     let layout = parse_project_layout(&entries);
     let pin_ids = discover_pins(&entries);
-    let adc_instance_map = collect_adc_instance_map(&entries);
+    let adc_sequences = collect_adc_sequences(&entries);
     let enabled_ips = collect_enabled_ips(&entries);
     let shared_signals = collect_shared_signals(&entries);
 
@@ -151,7 +151,7 @@ pub fn parse_str_logged(content: &str, log: &mut GenLog) -> Result<DeviceSet, St
         let Some(signal) = resolve_signal(pin_id, signal, &shared_signals, &enabled_ips, log) else {
             continue;
         };
-        classify_pin(pin_id, &signal, &label, &mut acc, &adc_instance_map, log)?;
+        classify_pin(pin_id, &signal, &label, &mut acc, &adc_sequences, log)?;
     }
 
     let uart_baud = collect_uart_baud_rates(&entries)?;
@@ -490,9 +490,11 @@ fn collect_shared_signals(entries: &HashMap<String, String>) -> HashMap<String, 
 /// [`shared_config_rejection`]); when none is usable the pin is recorded as
 /// ignored, with the reason for each configuration, and `None` is returned.
 ///
-/// `ADCx_INn` signals are passed through unchanged: [`classify_pin`] already
-/// resolves their ADC instance from the conversion sequence, which also keeps
-/// channels the generated handler cannot read (not in the sequence) out.
+/// This includes `ADCx_INn`: its `SH.` entry names the ADC that CubeMX
+/// assigned the pin to (`SH.ADCx_IN8.0=ADC1_IN8,IN8`), whether or not the
+/// channel is in that ADC's conversion sequence; the generated handler
+/// selects its own channel before each conversion. A pin assigned to several
+/// ADCs resolves to the first enabled one.
 fn resolve_signal(
     pin_id: &str,
     signal: &str,
@@ -501,16 +503,18 @@ fn resolve_signal(
     log: &mut GenLog,
 ) -> Option<PinSignal> {
     let configs = match shared.get(signal) {
-        Some(configs) if !adcx_signal_regex().is_match(signal) => configs,
-        _ => return Some(PinSignal { name: signal.to_string(), desc: format!("`{}`", signal) }),
+        Some(configs) => configs,
+        None => return Some(PinSignal { name: signal.to_string(), desc: format!("`{}`", signal) }),
     };
 
     let mut rejected = Vec::with_capacity(configs.len());
     for cfg in configs {
         match shared_config_rejection(cfg, enabled_ips) {
             None => {
+                // Omit a mode that only repeats the signal (`DAC_OUT1`,
+                // `IN8` for `ADC1_IN8`).
                 let mode = cfg.mode.as_deref()
-                    .filter(|m| *m != cfg.signal)
+                    .filter(|m| !cfg.signal.ends_with(m))
                     .map(|m| format!(" ({})", m))
                     .unwrap_or_default();
                 return Some(PinSignal {
@@ -561,6 +565,33 @@ fn shared_config_rejection(cfg: &SharedConfig, enabled_ips: &HashSet<String>) ->
 }
 
 
+/// Materialise one [`Adc`] for input `channel` of ADC `periph_num`, carrying
+/// the sampling time the `.ioc` gives that channel (see
+/// [`adc_sampling_time`]), and log it as enabled with `reason`.
+#[allow(clippy::too_many_arguments)]
+fn push_adc(
+    pin_id: &str,
+    signal: &str,
+    label: &str,
+    periph_num: u32,
+    channel: u8,
+    acc: &mut Accumulators,
+    adc_sequences: &AdcSequences,
+    log: &mut GenLog,
+    reason: String,
+) -> Result<(), String> {
+    let id = format!("hadc{}", periph_num);
+    let pin = Gpio::new(label.to_string(), pin_id.to_string(), false);
+    let adc = Adc::new(pin, channel, label.to_string(), id.clone())
+        .with_sampling_time(adc_sampling_time(adc_sequences, periph_num, channel));
+    adc.is_valid()
+        .map_err(|e| format!("{}: {}", signal, e))?;
+    acc.adcs.push(adc);
+    log.enabled_device("ADC", format!("{} channel {} on {}", pin_id, channel, id), reason);
+    Ok(())
+}
+
+
 /// Classify a single pin based on its resolved `Signal` value (see
 /// [`resolve_signal`]), pushing into the appropriate accumulator.
 /// Unrecognized signals are silently ignored (but recorded in `log`).
@@ -574,7 +605,7 @@ fn classify_pin(
     pin_signal: &PinSignal,
     label: &str,
     acc: &mut Accumulators,
-    adc_instance_map: &HashMap<u8, u32>,
+    adc_sequences: &AdcSequences,
     log: &mut GenLog,
 ) -> Result<(), String> {
     let signal = pin_signal.name.as_str();
@@ -695,33 +726,20 @@ fn classify_pin(
         let channel: u8 = caps[2].parse().map_err(|_| {
             format!("ADC channel number out of range in '{}'", signal)
         })?;
-        let id = format!("hadc{}", periph_num);
-        let pin = Gpio::new(label.to_string(), pin_id.to_string(), false);
-        let adc = Adc::new(pin, channel, label.to_string(), id.clone());
-        adc.is_valid()
-            .map_err(|e| format!("{}: {}", signal, e))?;
-        acc.adcs.push(adc);
-        log.enabled_device("ADC", format!("{} channel {} on {}", pin_id, channel, id),
-                           format!("signal {}", desc));
-        return Ok(());
+        return push_adc(pin_id, signal, label, periph_num, channel, acc, adc_sequences, log,
+                        format!("signal {}", desc));
     }
 
-    // ADCx_INn: CubeMX placeholder used on devices where multiple ADC
-    // peripherals share channel inputs.  Resolve the instance by
-    // cross-referencing the ADC peripheral configuration entries.
+    // ADCx_INn without an `SH.` entry (real CubeMX files always have one;
+    // see [`resolve_signal`]): fall back to the ADC whose conversion
+    // sequence converts this input.
     if let Some(caps) = adcx_signal_regex().captures(signal) {
         let channel: u8 = caps[1].parse().map_err(|_| {
             format!("ADC channel number out of range in '{}'", signal)
         })?;
-        if let Some(&periph_num) = adc_instance_map.get(&channel) {
-            let id = format!("hadc{}", periph_num);
-            let pin = Gpio::new(label.to_string(), pin_id.to_string(), false);
-            let adc = Adc::new(pin, channel, label.to_string(), id.clone());
-            adc.is_valid()
-                .map_err(|e| format!("{}: {}", signal, e))?;
-            acc.adcs.push(adc);
-            log.enabled_device("ADC", format!("{} channel {} on {}", pin_id, channel, id),
-                               format!("signal {} resolved to {} via ADC config", desc, id));
+        if let Some(periph_num) = adc_instance_for_channel(adc_sequences, channel) {
+            let reason = format!("signal {} resolved to hadc{} via ADC config", desc, periph_num);
+            push_adc(pin_id, signal, label, periph_num, channel, acc, adc_sequences, log, reason)?;
         } else {
             log.ignored(pin_id, format!(
                 "signal {} matched ADCx_INn but no ADC instance owns channel {}",
@@ -1040,7 +1058,7 @@ fn adcx_signal_regex() -> &'static Regex {
 
 fn adc_channel_config_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^ADC(\d+)\.Channel-\d+\\#ChannelRegularConversion$").unwrap())
+    RE.get_or_init(|| Regex::new(r"^ADC(\d+)\.Channel-(\d+)\\#ChannelRegularConversion$").unwrap())
 }
 
 fn adc_channel_value_regex() -> &'static Regex {
@@ -1048,30 +1066,65 @@ fn adc_channel_value_regex() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"^ADC_CHANNEL_(\d+)$").unwrap())
 }
 
-/// Build a map from ADC input number to ADC peripheral instance number by
-/// scanning entries of the form:
-///   key:   `ADC1.Channel-0\#ChannelRegularConversion`
-///   value: `ADC_CHANNEL_1`
-///
-/// `ADC_CHANNEL_N` corresponds directly to input `INn`, so the resulting map
-/// lets `classify_pin` resolve `ADCx_INn` signals to the correct instance.
-fn collect_adc_instance_map(entries: &HashMap<String, String>) -> HashMap<u8, u32> {
-    let mut map = HashMap::new();
+/// One entry of an ADC's regular conversion sequence, from
+/// `ADC<n>.Channel-<k>\#ChannelRegularConversion=ADC_CHANNEL_<c>` and the
+/// `ADC<n>.SamplingTime-<k>\#ChannelRegularConversion` entry with the same
+/// index `<k>`.
+struct AdcSeqEntry {
+    index: u32,
+    /// Input number, or `None` for an internal channel
+    /// (`ADC_CHANNEL_VREFINT`, `ADC_CHANNEL_TEMPSENSOR`, ...).
+    channel: Option<u8>,
+    sampling_time: Option<String>,
+}
+
+/// Regular conversion sequences keyed by ADC peripheral number, each in
+/// index order.
+type AdcSequences = HashMap<u32, Vec<AdcSeqEntry>>;
+
+/// Collect every ADC's regular conversion sequence from the `.ioc`.
+fn collect_adc_sequences(entries: &HashMap<String, String>) -> AdcSequences {
+    let mut seqs: AdcSequences = HashMap::new();
     for (key, value) in entries {
-        if let Some(key_caps) = adc_channel_config_regex().captures(key)
-            && let Some(val_caps) = adc_channel_value_regex().captures(value) {
-                let periph_num: u32 = match key_caps[1].parse() {
-                    Ok(n) => n,
-                    Err(_) => continue,
-                };
-                let channel: u8 = match val_caps[1].parse() {
-                    Ok(n) => n,
-                    Err(_) => continue,
-                };
-                map.insert(channel, periph_num);
-            }
+        let Some(caps) = adc_channel_config_regex().captures(key) else { continue };
+        let (Ok(periph), Ok(index)) = (caps[1].parse::<u32>(), caps[2].parse::<u32>()) else {
+            continue;
+        };
+        let channel = adc_channel_value_regex()
+            .captures(value)
+            .and_then(|c| c[1].parse().ok());
+        let sampling_time = entries
+            .get(&format!("ADC{}.SamplingTime-{}\\#ChannelRegularConversion", periph, index))
+            .cloned();
+        seqs.entry(periph).or_default().push(AdcSeqEntry { index, channel, sampling_time });
     }
-    map
+    for seq in seqs.values_mut() {
+        seq.sort_by_key(|e| e.index);
+    }
+    seqs
+}
+
+/// The ADC whose conversion sequence converts input `channel`, for an
+/// `ADCx_INn` pin without an `SH.` entry. The lowest-numbered ADC wins when
+/// several convert the input, so the result does not depend on map order.
+fn adc_instance_for_channel(seqs: &AdcSequences, channel: u8) -> Option<u32> {
+    seqs.iter()
+        .filter(|(_, seq)| seq.iter().any(|e| e.channel == Some(channel)))
+        .map(|(&periph, _)| periph)
+        .min()
+}
+
+/// Sampling time for input `channel` on ADC `periph`: the time of the
+/// channel's own sequence entry when it has one, else the time of the ADC's
+/// first entry. A channel CubeMX assigned to the ADC but left out of the
+/// sequence has no time of its own, and the first entry's is a valid
+/// constant for this part. `None` when the ADC has no sequence in the `.ioc`.
+fn adc_sampling_time(seqs: &AdcSequences, periph: u32, channel: u8) -> Option<String> {
+    let seq = seqs.get(&periph)?;
+    seq.iter()
+        .find(|e| e.channel == Some(channel))
+        .and_then(|e| e.sampling_time.clone())
+        .or_else(|| seq.first().and_then(|e| e.sampling_time.clone()))
 }
 
 fn dac_signal_regex() -> &'static Regex {

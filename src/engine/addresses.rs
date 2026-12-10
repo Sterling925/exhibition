@@ -283,6 +283,14 @@ fn slot_for_adc(a: &Adc) -> DeviceSlot {
     let key = format!("{}_ch{}", a.id(), a.channel());
     let instance_name = format!("adc_{}", key);
     let label = a.name().to_string();
+    let mut details = vec![
+        ("hal_handle".to_string(), format!("&{}", a.id())),
+        ("channel".to_string(), format!("ADC_CHANNEL_{}", a.channel())),
+    ];
+    if let Some(sampling_time) = a.sampling_time() {
+        details.push(("sampling_time".to_string(), sampling_time.to_string()));
+    }
+    details.push(("pin_id".to_string(), a.pin().id().to_string()));
     DeviceSlot {
         sub_address: 0,
         kind: DeviceKind::Adc,
@@ -290,11 +298,7 @@ fn slot_for_adc(a: &Adc) -> DeviceSlot {
         members: vec![single_self_member(&instance_name, &label)],
         instance_name,
         label,
-        details: vec![
-            ("hal_handle".to_string(), format!("&{}", a.id())),
-            ("channel".to_string(), a.channel().to_string()),
-            ("pin_id".to_string(), a.pin().id().to_string()),
-        ],
+        details,
     }
 }
 

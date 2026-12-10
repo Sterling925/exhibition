@@ -408,70 +408,82 @@ class RtClient {
     /// @brief Sub-address 2 (MyAdc).
     AdcClient adc_hadc1_ch1;
 
-    /// @brief Sub-address 3 (PC4).
+    /// @brief Sub-address 3 (PC1).
+    AdcClient adc_hadc1_ch11;
+
+    /// @brief Sub-address 4 (PB0).
+    AdcClient adc_hadc1_ch8;
+
+    /// @brief Sub-address 5 (PB1).
+    AdcClient adc_hadc1_ch9;
+
+    /// @brief Sub-address 6 (PC4).
     AdcClient adc_hadc2_ch14;
 
-    /// @brief Sub-address 4 (CAN1).
+    /// @brief Sub-address 7 (PC5).
+    AdcClient adc_hadc2_ch15;
+
+    /// @brief Sub-address 8 (CAN1).
     CanClient can_hcan1;
 
-    /// @brief Sub-address 5 (PA4).
+    /// @brief Sub-address 9 (PA4).
     DacClient dac_hdac_ch1;
 
-    /// @brief Sub-address 6 (B1 [Blue PushButton]).
+    /// @brief Sub-address 10 (B1 [Blue PushButton]).
     GpioInputClient gpio_PA0;
 
-    /// @brief Sub-address 7 (BOOT1).
+    /// @brief Sub-address 11 (BOOT1).
     GpioInputClient gpio_PB2;
 
-    /// @brief Sub-address 7 (PB14).
+    /// @brief Sub-address 11 (PB14).
     GpioInputClient gpio_PB14;
 
-    /// @brief Sub-address 8 (OTG_FS_OverCurrent).
+    /// @brief Sub-address 12 (OTG_FS_OverCurrent).
     GpioInputClient gpio_PD5;
 
-    /// @brief Sub-address 8 (PD10).
+    /// @brief Sub-address 12 (PD10).
     GpioInputClient gpio_PD10;
 
-    /// @brief Sub-address 8 (PD11).
+    /// @brief Sub-address 12 (PD11).
     GpioInputClient gpio_PD11;
 
-    /// @brief Sub-address 9 (MEMS_INT2 [LIS302DL_INT2]).
+    /// @brief Sub-address 13 (MEMS_INT2 [LIS302DL_INT2]).
     GpioInputClient gpio_PE1;
 
-    /// @brief Sub-address 10 (OTG_FS_PowerSwitchOn).
+    /// @brief Sub-address 14 (OTG_FS_PowerSwitchOn).
     GpioOutputClient gpio_PC0;
 
-    /// @brief Sub-address 11 (Audio_RST [CS43L22_RESET]).
+    /// @brief Sub-address 15 (Audio_RST [CS43L22_RESET]).
     GpioOutputClient gpio_PD4;
 
-    /// @brief Sub-address 11 (LD4 [Green Led]).
+    /// @brief Sub-address 15 (LD4 [Green Led]).
     GpioOutputClient gpio_PD12;
 
-    /// @brief Sub-address 11 (LD3 [Orange Led]).
+    /// @brief Sub-address 15 (LD3 [Orange Led]).
     GpioOutputClient gpio_PD13;
 
-    /// @brief Sub-address 11 (LD5 [Red Led]).
+    /// @brief Sub-address 15 (LD5 [Red Led]).
     GpioOutputClient gpio_PD14;
 
-    /// @brief Sub-address 11 (LD6 [Blue Led]).
+    /// @brief Sub-address 15 (LD6 [Blue Led]).
     GpioOutputClient gpio_PD15;
 
-    /// @brief Sub-address 12 (CS_I2C/SPI [LIS302DL_CS_I2C/SPI]).
+    /// @brief Sub-address 16 (CS_I2C/SPI [LIS302DL_CS_I2C/SPI]).
     GpioOutputClient gpio_PE3;
 
-    /// @brief Sub-address 13 (PB4).
+    /// @brief Sub-address 17 (PB4).
     PwmClient pwm_htim3_ch1;
 
-    /// @brief Sub-address 14 (PB5).
+    /// @brief Sub-address 18 (PB5).
     PwmClient pwm_htim3_ch2;
 
-    /// @brief Sub-address 15 (RTC).
+    /// @brief Sub-address 19 (RTC).
     RtcClient rtc;
 
-    /// @brief Sub-address 16 (SPI1).
+    /// @brief Sub-address 20 (SPI1).
     SpiClient spi_hspi1;
 
-    /// @brief Sub-address 17 (USART2).
+    /// @brief Sub-address 21 (USART2).
     UartClient uart_huart2;
 
 };

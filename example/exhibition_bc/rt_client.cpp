@@ -247,91 +247,115 @@ char const* op_name(uint8_t sub_address, uint8_t opcode)
                 case 0x01: return "SAMPLE";
                 default: return "UNKNOWN";
             }
-        case 4: // can
+        case 4: // adc
+            switch (opcode) {
+                case 0x00: return "GET_SERVICE_HASH";
+                case 0x01: return "SAMPLE";
+                default: return "UNKNOWN";
+            }
+        case 5: // adc
+            switch (opcode) {
+                case 0x00: return "GET_SERVICE_HASH";
+                case 0x01: return "SAMPLE";
+                default: return "UNKNOWN";
+            }
+        case 6: // adc
+            switch (opcode) {
+                case 0x00: return "GET_SERVICE_HASH";
+                case 0x01: return "SAMPLE";
+                default: return "UNKNOWN";
+            }
+        case 7: // adc
+            switch (opcode) {
+                case 0x00: return "GET_SERVICE_HASH";
+                case 0x01: return "SAMPLE";
+                default: return "UNKNOWN";
+            }
+        case 8: // can
             switch (opcode) {
                 case 0x00: return "GET_SERVICE_HASH";
                 case 0x01: return "TX_FRAME";
                 case 0x02: return "RX_FRAME";
                 default: return "UNKNOWN";
             }
-        case 5: // dac
+        case 9: // dac
             switch (opcode) {
                 case 0x00: return "GET_SERVICE_HASH";
                 case 0x01: return "SET_COUNTS";
                 default: return "UNKNOWN";
             }
-        case 6: // gpio_in
+        case 10: // gpio_in
             switch (opcode) {
                 case 0x00: return "GET_SERVICE_HASH";
                 case 0x01: return "READ";
                 default: return "UNKNOWN";
             }
-        case 7: // gpio_in
+        case 11: // gpio_in
             switch (opcode) {
                 case 0x00: return "GET_SERVICE_HASH";
                 case 0x01: return "READ";
                 default: return "UNKNOWN";
             }
-        case 8: // gpio_in
+        case 12: // gpio_in
             switch (opcode) {
                 case 0x00: return "GET_SERVICE_HASH";
                 case 0x01: return "READ";
                 default: return "UNKNOWN";
             }
-        case 9: // gpio_in
+        case 13: // gpio_in
             switch (opcode) {
                 case 0x00: return "GET_SERVICE_HASH";
                 case 0x01: return "READ";
                 default: return "UNKNOWN";
             }
-        case 10: // gpio_out
+        case 14: // gpio_out
             switch (opcode) {
                 case 0x00: return "GET_SERVICE_HASH";
                 case 0x01: return "SET";
                 case 0x02: return "CLEAR";
                 default: return "UNKNOWN";
             }
-        case 11: // gpio_out
+        case 15: // gpio_out
             switch (opcode) {
                 case 0x00: return "GET_SERVICE_HASH";
                 case 0x01: return "SET";
                 case 0x02: return "CLEAR";
                 default: return "UNKNOWN";
             }
-        case 12: // gpio_out
+        case 16: // gpio_out
             switch (opcode) {
                 case 0x00: return "GET_SERVICE_HASH";
                 case 0x01: return "SET";
                 case 0x02: return "CLEAR";
                 default: return "UNKNOWN";
             }
-        case 13: // pwm
+        case 17: // pwm
             switch (opcode) {
                 case 0x00: return "GET_SERVICE_HASH";
                 case 0x01: return "SET_DUTY";
                 default: return "UNKNOWN";
             }
-        case 14: // pwm
+        case 18: // pwm
             switch (opcode) {
                 case 0x00: return "GET_SERVICE_HASH";
                 case 0x01: return "SET_DUTY";
                 default: return "UNKNOWN";
             }
-        case 15: // rtc
+        case 19: // rtc
             switch (opcode) {
                 case 0x00: return "GET_SERVICE_HASH";
                 case 0x01: return "SET_DATETIME";
                 case 0x02: return "GET_DATETIME";
                 default: return "UNKNOWN";
             }
-        case 16: // spi
+        case 20: // spi
             switch (opcode) {
                 case 0x00: return "GET_SERVICE_HASH";
                 case 0x01: return "TX";
                 case 0x02: return "RX";
                 default: return "UNKNOWN";
             }
-        case 17: // uart
+        case 21: // uart
             switch (opcode) {
                 case 0x00: return "GET_SERVICE_HASH";
                 case 0x01: return "TX";
@@ -347,21 +371,25 @@ char const* sub_address_name(uint8_t sub_address)
     switch (sub_address) {
         case 1: return "system";
         case 2: return "adc_hadc1_ch1";
-        case 3: return "adc_hadc2_ch14";
-        case 4: return "can_hcan1";
-        case 5: return "dac_hdac_ch1";
-        case 6: return "gpio_in_bank_A";
-        case 7: return "gpio_in_bank_B";
-        case 8: return "gpio_in_bank_D";
-        case 9: return "gpio_in_bank_E";
-        case 10: return "gpio_out_bank_C";
-        case 11: return "gpio_out_bank_D";
-        case 12: return "gpio_out_bank_E";
-        case 13: return "pwm_htim3_ch1";
-        case 14: return "pwm_htim3_ch2";
-        case 15: return "rtc";
-        case 16: return "spi_hspi1";
-        case 17: return "uart_huart2";
+        case 3: return "adc_hadc1_ch11";
+        case 4: return "adc_hadc1_ch8";
+        case 5: return "adc_hadc1_ch9";
+        case 6: return "adc_hadc2_ch14";
+        case 7: return "adc_hadc2_ch15";
+        case 8: return "can_hcan1";
+        case 9: return "dac_hdac_ch1";
+        case 10: return "gpio_in_bank_A";
+        case 11: return "gpio_in_bank_B";
+        case 12: return "gpio_in_bank_D";
+        case 13: return "gpio_in_bank_E";
+        case 14: return "gpio_out_bank_C";
+        case 15: return "gpio_out_bank_D";
+        case 16: return "gpio_out_bank_E";
+        case 17: return "pwm_htim3_ch1";
+        case 18: return "pwm_htim3_ch2";
+        case 19: return "rtc";
+        case 20: return "spi_hspi1";
+        case 21: return "uart_huart2";
         default: return "UNKNOWN";
     }
 }
@@ -861,7 +889,11 @@ RtClient::RtClient(IFrameTransport& transport, IClock& clock, Logger& log)
     , m_clock(clock)
     , m_log(log)
     , adc_hadc1_ch1(m_bc, m_clock, m_log, SubAddress::AdcHadc1Ch1)
+    , adc_hadc1_ch11(m_bc, m_clock, m_log, SubAddress::AdcHadc1Ch11)
+    , adc_hadc1_ch8(m_bc, m_clock, m_log, SubAddress::AdcHadc1Ch8)
+    , adc_hadc1_ch9(m_bc, m_clock, m_log, SubAddress::AdcHadc1Ch9)
     , adc_hadc2_ch14(m_bc, m_clock, m_log, SubAddress::AdcHadc2Ch14)
+    , adc_hadc2_ch15(m_bc, m_clock, m_log, SubAddress::AdcHadc2Ch15)
     , can_hcan1(m_bc, m_clock, m_log, SubAddress::CanHcan1)
     , dac_hdac_ch1(m_bc, m_clock, m_log, SubAddress::DacHdacCh1)
     , gpio_PA0(m_bc, m_clock, m_log, SubAddress::GpioInBankA, 0)
@@ -1095,6 +1127,51 @@ Status RtClient::verify_service_hashes()
         m_log.line("ERROR", note);
         result = Status::HandlerError;
     }
+    s = get_service_hash(static_cast<uint8_t>(SubAddress::AdcHadc1Ch11), got);
+    if (s != Status::Ok) {
+        return s;
+    }
+    if (got != kServiceHashAdc) {
+        char note[160];
+        std::snprintf(note, sizeof(note),
+                      "service-hash mismatch sa=%u (%s): got=0x%08X expected=0x%08X",
+                      static_cast<unsigned>(static_cast<uint8_t>(SubAddress::AdcHadc1Ch11)),
+                      sub_address_name(static_cast<uint8_t>(SubAddress::AdcHadc1Ch11)),
+                      static_cast<unsigned>(got),
+                      static_cast<unsigned>(kServiceHashAdc));
+        m_log.line("ERROR", note);
+        result = Status::HandlerError;
+    }
+    s = get_service_hash(static_cast<uint8_t>(SubAddress::AdcHadc1Ch8), got);
+    if (s != Status::Ok) {
+        return s;
+    }
+    if (got != kServiceHashAdc) {
+        char note[160];
+        std::snprintf(note, sizeof(note),
+                      "service-hash mismatch sa=%u (%s): got=0x%08X expected=0x%08X",
+                      static_cast<unsigned>(static_cast<uint8_t>(SubAddress::AdcHadc1Ch8)),
+                      sub_address_name(static_cast<uint8_t>(SubAddress::AdcHadc1Ch8)),
+                      static_cast<unsigned>(got),
+                      static_cast<unsigned>(kServiceHashAdc));
+        m_log.line("ERROR", note);
+        result = Status::HandlerError;
+    }
+    s = get_service_hash(static_cast<uint8_t>(SubAddress::AdcHadc1Ch9), got);
+    if (s != Status::Ok) {
+        return s;
+    }
+    if (got != kServiceHashAdc) {
+        char note[160];
+        std::snprintf(note, sizeof(note),
+                      "service-hash mismatch sa=%u (%s): got=0x%08X expected=0x%08X",
+                      static_cast<unsigned>(static_cast<uint8_t>(SubAddress::AdcHadc1Ch9)),
+                      sub_address_name(static_cast<uint8_t>(SubAddress::AdcHadc1Ch9)),
+                      static_cast<unsigned>(got),
+                      static_cast<unsigned>(kServiceHashAdc));
+        m_log.line("ERROR", note);
+        result = Status::HandlerError;
+    }
     s = get_service_hash(static_cast<uint8_t>(SubAddress::AdcHadc2Ch14), got);
     if (s != Status::Ok) {
         return s;
@@ -1105,6 +1182,21 @@ Status RtClient::verify_service_hashes()
                       "service-hash mismatch sa=%u (%s): got=0x%08X expected=0x%08X",
                       static_cast<unsigned>(static_cast<uint8_t>(SubAddress::AdcHadc2Ch14)),
                       sub_address_name(static_cast<uint8_t>(SubAddress::AdcHadc2Ch14)),
+                      static_cast<unsigned>(got),
+                      static_cast<unsigned>(kServiceHashAdc));
+        m_log.line("ERROR", note);
+        result = Status::HandlerError;
+    }
+    s = get_service_hash(static_cast<uint8_t>(SubAddress::AdcHadc2Ch15), got);
+    if (s != Status::Ok) {
+        return s;
+    }
+    if (got != kServiceHashAdc) {
+        char note[160];
+        std::snprintf(note, sizeof(note),
+                      "service-hash mismatch sa=%u (%s): got=0x%08X expected=0x%08X",
+                      static_cast<unsigned>(static_cast<uint8_t>(SubAddress::AdcHadc2Ch15)),
+                      sub_address_name(static_cast<uint8_t>(SubAddress::AdcHadc2Ch15)),
                       static_cast<unsigned>(got),
                       static_cast<unsigned>(kServiceHashAdc));
         m_log.line("ERROR", note);

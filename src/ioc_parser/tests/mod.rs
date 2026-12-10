@@ -957,3 +957,108 @@ SH.SharedAnalog_PA5.ConfNb=2
     assert!(disabled.dacs.is_empty());
     assert!(disabled.gpios.is_empty());
 }
+
+/// Discovery-board-like ADC1 setup shared by t41-t43: the regular sequence
+/// converts IN1 (3 cycles) and IN8 (480 cycles); PA1, PB0 and PB1 are
+/// `ADCx` pins that CubeMX assigned to ADC1 through `SH.` entries. IN9 (PB1)
+/// is assigned to ADC1 but not in the sequence.
+const ADC1_FIXTURE: &str = "\
+ADC1.Channel-0\\#ChannelRegularConversion=ADC_CHANNEL_1
+ADC1.Rank-0\\#ChannelRegularConversion=1
+ADC1.SamplingTime-0\\#ChannelRegularConversion=ADC_SAMPLETIME_3CYCLES
+ADC1.Channel-1\\#ChannelRegularConversion=ADC_CHANNEL_8
+ADC1.Rank-1\\#ChannelRegularConversion=2
+ADC1.SamplingTime-1\\#ChannelRegularConversion=ADC_SAMPLETIME_480CYCLES
+Mcu.IP0=ADC1
+Mcu.IPNb=1
+PA1.Signal=ADCx_IN1
+PB0.Signal=ADCx_IN8
+PB1.Signal=ADCx_IN9
+SH.ADCx_IN1.0=ADC1_IN1,IN1
+SH.ADCx_IN1.ConfNb=1
+SH.ADCx_IN8.0=ADC1_IN8,IN8
+SH.ADCx_IN8.ConfNb=1
+SH.ADCx_IN9.0=ADC1_IN9,IN9
+SH.ADCx_IN9.ConfNb=1
+";
+
+/// t41
+///
+/// Every `ADCx` pin CubeMX assigned to ADC1 becomes its own `Adc` on
+/// `hadc1` with its own channel, including IN9, which is not in the
+/// conversion sequence: the generated handler selects its channel before
+/// each conversion, so the sequence no longer limits which pins are usable.
+#[test]
+fn t41() {
+    let set = parse_str(ADC1_FIXTURE).expect("parse should succeed");
+
+    let got: Vec<(&str, u8, &str)> = set.adcs.iter()
+        .map(|a| (a.id(), a.channel(), a.pin().id()))
+        .collect();
+    assert_eq!(got, vec![("hadc1", 1, "PA1"), ("hadc1", 8, "PB0"), ("hadc1", 9, "PB1")]);
+}
+
+/// t42
+///
+/// Each `Adc` carries a sampling time: a channel in the sequence keeps its
+/// own (IN1: 3 cycles, IN8: 480 cycles), and a channel outside it (IN9)
+/// takes the time of the sequence's first entry.
+#[test]
+fn t42() {
+    let set = parse_str(ADC1_FIXTURE).expect("parse should succeed");
+
+    let times: Vec<(u8, Option<&str>)> = set.adcs.iter()
+        .map(|a| (a.channel(), a.sampling_time()))
+        .collect();
+    assert_eq!(times, vec![
+        (1, Some("ADC_SAMPLETIME_3CYCLES")),
+        (8, Some("ADC_SAMPLETIME_480CYCLES")),
+        (9, Some("ADC_SAMPLETIME_3CYCLES")),
+    ]);
+}
+
+/// t43
+///
+/// An `ADCx` pin with no `SH.` entry falls back to the ADC whose sequence
+/// converts its input. When two ADCs both convert it, the lowest-numbered
+/// ADC wins on every run (the lookup used to depend on hash-map order).
+#[test]
+fn t43() {
+    let ioc = "\
+ADC2.Channel-0\\#ChannelRegularConversion=ADC_CHANNEL_1
+ADC2.SamplingTime-0\\#ChannelRegularConversion=ADC_SAMPLETIME_15CYCLES
+ADC1.Channel-0\\#ChannelRegularConversion=ADC_CHANNEL_1
+ADC1.SamplingTime-0\\#ChannelRegularConversion=ADC_SAMPLETIME_3CYCLES
+PA1.Signal=ADCx_IN1
+";
+    for _ in 0..16 {
+        let set = parse_str(ioc).expect("parse should succeed");
+        assert_eq!(set.adcs.len(), 1);
+        assert_eq!(set.adcs[0].id(), "hadc1");
+        assert_eq!(set.adcs[0].sampling_time(), Some("ADC_SAMPLETIME_3CYCLES"));
+    }
+}
+
+/// t44
+///
+/// A pin CubeMX assigned to two ADCs (`ConfNb=2`) resolves to the first
+/// configuration whose ADC is enabled: with only ADC2 in `Mcu.IP*`, PA1
+/// lands on `hadc2`.
+#[test]
+fn t44() {
+    let ioc = "\
+ADC2.Channel-0\\#ChannelRegularConversion=ADC_CHANNEL_1
+ADC2.SamplingTime-0\\#ChannelRegularConversion=ADC_SAMPLETIME_15CYCLES
+Mcu.IP0=ADC2
+Mcu.IPNb=1
+PA1.Signal=ADCx_IN1
+SH.ADCx_IN1.0=ADC1_IN1,IN1
+SH.ADCx_IN1.1=ADC2_IN1,IN1
+SH.ADCx_IN1.ConfNb=2
+";
+    let set = parse_str(ioc).expect("parse should succeed");
+    assert_eq!(set.adcs.len(), 1);
+    assert_eq!(set.adcs[0].id(), "hadc2");
+    assert_eq!(set.adcs[0].channel(), 1);
+    assert_eq!(set.adcs[0].sampling_time(), Some("ADC_SAMPLETIME_15CYCLES"));
+}

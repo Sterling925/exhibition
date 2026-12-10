@@ -18,19 +18,28 @@
 ///                   uint16 raw counts little-endian (bytes 0-1), then
 ///                   uint32 BC-synchronized millisecond timestamp
 ///                   little-endian (bytes 2-5).
-/// Multi-channel ADCs share one peripheral handle; if more than one channel
-/// from the same `ADC_HandleTypeDef` is exposed, the host is responsible for
-/// not interleaving samples (or for reconfiguring the channel before each
-/// sample by extending this handler).
+/// Several handlers may share one ADC (one per channel). Before each
+/// conversion the handler makes its own channel the ADC's single regular
+/// conversion (rank 1, with its sampling time), so it reads its channel
+/// whatever CubeMX put in the sequence and whichever handler ran last. The
+/// ADC is expected in CubeMX's default single-conversion setup (scan off,
+/// one regular conversion, software trigger, no DMA).
+///
+/// Parts whose ADC selects channels with a bitmask instead of ranks
+/// (STM32F0/L0/G0/C0/WL/U0, where `ADC_RANK_CHANNEL_NUMBER` is defined)
+/// keep CubeMX's channel selection: there a handler converts what CubeMX
+/// configured, so give each such ADC a single channel.
 class AdcHandler : public ISubAddressHandler {
     public:
 
     /// @brief Construct bound to a specific HAL peripheral.
     /// @param hadc HAL ADC handle (e.g. `&hadc1`). Must outlive *this*.
-    /// @param channel ADC channel number (e.g. 3 for ADC1_IN3). Carried for
-    ///        introspection only; not currently consumed in the sample path.
+    /// @param channel HAL channel constant (e.g. `ADC_CHANNEL_3` for ADC1_IN3).
+    /// @param sampling_time HAL sampling-time constant programmed with the
+    ///        channel (e.g. `ADC_SAMPLETIME_3CYCLES`).
     /// @param clock Read-only BC-synchronized clock; used to stamp each sample response. Must outlive *this*.
-    AdcHandler(ADC_HandleTypeDef* hadc, uint8_t channel, const IClock& clock);
+    AdcHandler(ADC_HandleTypeDef* hadc, uint32_t channel, uint32_t sampling_time,
+               const IClock& clock);
 
     Status handle(const MessageHeader& cmd_header,
                   uint8_t const* cmd_payload,
@@ -40,8 +49,13 @@ class AdcHandler : public ISubAddressHandler {
 
     private:
 
+    /// @brief Make this handler's channel the ADC's single regular
+    ///        conversion (see the class description).
+    HAL_StatusTypeDef select_channel();
+
     ADC_HandleTypeDef* m_hadc;
-    uint8_t            m_channel;
+    uint32_t           m_channel;
+    uint32_t           m_sampling_time;
 
     /// @brief BC-synchronized clock; stamped into every SAMPLE response.
     const IClock& m_clock;
