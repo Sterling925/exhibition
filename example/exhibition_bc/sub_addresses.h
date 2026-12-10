@@ -14,15 +14,16 @@
 enum class SubAddress : uint8_t {
     System = 1,
     AdcHadc1Ch1 = 2,
-    CanHcan1 = 3,
-    GpioInBankB = 4,
-    GpioInBankD = 5,
-    GpioOutBankC = 6,
-    GpioOutBankD = 7,
-    GpioOutBankE = 8,
-    I2cHi2c1 = 9,
+    AdcHadc2Ch14 = 3,
+    CanHcan1 = 4,
+    GpioInBankB = 5,
+    GpioInBankD = 6,
+    GpioOutBankC = 7,
+    GpioOutBankD = 8,
+    GpioOutBankE = 9,
     Rtc = 10,
     SpiHspi1 = 11,
+    UartHuart2 = 12,
 };
 
 #endif // SUB_ADDRESSES_H

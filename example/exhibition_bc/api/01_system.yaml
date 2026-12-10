@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # SPDX-FileCopyrightText: 2026 https://github.com/Sterling925
 version: 1
-fingerprint: 0xA084EED3
+fingerprint: 0x002572C2
 sub_address: 1
 name: system
 description: System handler (API fingerprint, device count)

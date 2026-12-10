@@ -105,17 +105,19 @@ void log_op(Logger& log, const Request& req, Status status,
 /// @brief Submit `req` and spin tick() until the completion callback fires.
 /// @details
 /// The BC self-enforces kFrameTimeoutMs per wire frame; the outer
-/// 8x guard is a safety net in case the state machine itself stalls. The
-/// final Status is logged on every exit path so detected errors (Timeout,
+/// 8x guard is a safety net in case the state machine itself stalls. A
+/// failing Status is logged on every exit path so detected errors (Timeout,
 /// CrcFail*, QueueFull, ...) land in the log even though the wire-level
-/// LoggingFrameTransport only sees raw bytes.
+/// LoggingFrameTransport only sees raw bytes. A success is logged too
+/// unless `log_success` is false (for callers that poll at a high rate).
 Status run_one(BusController& bc,
                   IClock& clock,
                   const Request& req,
                   uint8_t* out_buf,
                   uint32_t out_cap,
                   uint32_t* out_len_opt,
-                  Logger& log)
+                  Logger& log,
+                  bool log_success = true)
 {
     BlockingCtx ctx;
     ctx.status            = Status::Ok;
@@ -161,8 +163,10 @@ Status run_one(BusController& bc,
             return Status::Timeout;
         }
     }
-    log_op(log, req, ctx.status, ctx.has_remote, ctx.remote_domain,
-           ctx.remote_code);
+    if (ctx.status != Status::Ok || log_success) {
+        log_op(log, req, ctx.status, ctx.has_remote, ctx.remote_domain,
+               ctx.remote_code);
+    }
     return ctx.status;
 }
 
@@ -237,17 +241,17 @@ char const* op_name(uint8_t sub_address, uint8_t opcode)
                 case 0x01: return "SAMPLE";
                 default: return "UNKNOWN";
             }
-        case 3: // can
+        case 3: // adc
+            switch (opcode) {
+                case 0x00: return "GET_SERVICE_HASH";
+                case 0x01: return "SAMPLE";
+                default: return "UNKNOWN";
+            }
+        case 4: // can
             switch (opcode) {
                 case 0x00: return "GET_SERVICE_HASH";
                 case 0x01: return "TX_FRAME";
                 case 0x02: return "RX_FRAME";
-                default: return "UNKNOWN";
-            }
-        case 4: // gpio_in
-            switch (opcode) {
-                case 0x00: return "GET_SERVICE_HASH";
-                case 0x01: return "READ";
                 default: return "UNKNOWN";
             }
         case 5: // gpio_in
@@ -256,11 +260,10 @@ char const* op_name(uint8_t sub_address, uint8_t opcode)
                 case 0x01: return "READ";
                 default: return "UNKNOWN";
             }
-        case 6: // gpio_out
+        case 6: // gpio_in
             switch (opcode) {
                 case 0x00: return "GET_SERVICE_HASH";
-                case 0x01: return "SET";
-                case 0x02: return "CLEAR";
+                case 0x01: return "READ";
                 default: return "UNKNOWN";
             }
         case 7: // gpio_out
@@ -277,11 +280,11 @@ char const* op_name(uint8_t sub_address, uint8_t opcode)
                 case 0x02: return "CLEAR";
                 default: return "UNKNOWN";
             }
-        case 9: // i2c
+        case 9: // gpio_out
             switch (opcode) {
                 case 0x00: return "GET_SERVICE_HASH";
-                case 0x01: return "WRITE_REG";
-                case 0x02: return "READ_REG";
+                case 0x01: return "SET";
+                case 0x02: return "CLEAR";
                 default: return "UNKNOWN";
             }
         case 10: // rtc
@@ -298,6 +301,13 @@ char const* op_name(uint8_t sub_address, uint8_t opcode)
                 case 0x02: return "RX";
                 default: return "UNKNOWN";
             }
+        case 12: // uart
+            switch (opcode) {
+                case 0x00: return "GET_SERVICE_HASH";
+                case 0x01: return "TX";
+                case 0x02: return "RX";
+                default: return "UNKNOWN";
+            }
         default: return "UNKNOWN";
     }
 }
@@ -307,15 +317,16 @@ char const* sub_address_name(uint8_t sub_address)
     switch (sub_address) {
         case 1: return "system";
         case 2: return "adc_hadc1_ch1";
-        case 3: return "can_hcan1";
-        case 4: return "gpio_in_bank_B";
-        case 5: return "gpio_in_bank_D";
-        case 6: return "gpio_out_bank_C";
-        case 7: return "gpio_out_bank_D";
-        case 8: return "gpio_out_bank_E";
-        case 9: return "i2c_hi2c1";
+        case 3: return "adc_hadc2_ch14";
+        case 4: return "can_hcan1";
+        case 5: return "gpio_in_bank_B";
+        case 6: return "gpio_in_bank_D";
+        case 7: return "gpio_out_bank_C";
+        case 8: return "gpio_out_bank_D";
+        case 9: return "gpio_out_bank_E";
         case 10: return "rtc";
         case 11: return "spi_hspi1";
+        case 12: return "uart_huart2";
         default: return "UNKNOWN";
     }
 }
@@ -511,91 +522,6 @@ Status GpioOutputClient::clear()
 
 
 
-I2cClient::I2cClient(BusController& bc, IClock& clock, Logger& log, SubAddress sub_address)
-    : m_bc(bc)
-    , m_clock(clock)
-    , m_log(log)
-    , m_sa(sub_address)
-{
-}
-
-
-Status I2cClient::write_reg(uint8_t addr7, uint8_t reg, uint8_t const* data, uint8_t len)
-{
-    if (data == nullptr && len > 0u) {
-        return Status::HandlerError;
-    }
-    const uint32_t actual = 4u + static_cast<uint32_t>(len);
-    if (actual > kMaxPayloadBytes) {
-        return Status::PayloadTooLarge;
-    }
-    const PayloadSizes ps = bytes_to_payload_size(actual);
-    const uint32_t slot   = payload_size_to_bytes(ps);
-
-    Request req{};
-    req.sub_address  = static_cast<uint8_t>(m_sa);
-    req.priority     = MessagePriorities::Medium;
-    req.is_read      = false;
-    req.cmd_size     = ps;
-    req.cmd_len      = slot;
-    req.resp_buf_max = 0u;
-    req.resp_ext     = nullptr;
-
-    uint8_t scratch[kMaxPayloadBytes];
-    uint8_t* buf = (slot <= kInlinePayloadBytes) ? req.cmd_inline : scratch;
-    buf[0] = static_cast<uint8_t>(I2cCmd::WriteReg);
-    buf[1] = addr7;
-    buf[2] = reg;
-    buf[3] = len;
-    if (len > 0u) {
-        std::memcpy(buf + 4, data, len);
-    }
-    if (slot > actual) {
-        std::memset(buf + actual, 0, slot - actual);
-    }
-    req.cmd_ext = (slot > kInlinePayloadBytes) ? scratch : nullptr;
-    return run_one(m_bc, m_clock, req, nullptr, 0u, nullptr, m_log);
-}
-
-
-Status I2cClient::read_reg(uint8_t addr7, uint8_t reg, uint8_t len, uint8_t* data_out)
-{
-    if (data_out == nullptr && len > 0u) {
-        return Status::HandlerError;
-    }
-
-    Request req{};
-    req.sub_address = static_cast<uint8_t>(m_sa);
-    req.priority    = MessagePriorities::Medium;
-    req.is_read     = true;
-    req.cmd_inline[0] = static_cast<uint8_t>(I2cCmd::ReadReg);
-    req.cmd_inline[1] = addr7;
-    req.cmd_inline[2] = reg;
-    req.cmd_inline[3] = len;
-    stage_inline_cmd(req, 4u);
-
-    const PayloadSizes resp_ps = bytes_to_payload_size(len);
-    const uint32_t resp_slot   = payload_size_to_bytes(resp_ps);
-    req.resp_buf_max = resp_slot;
-
-    uint8_t inline_resp[kInlinePayloadBytes] = {0};
-    uint8_t scratch[kMaxPayloadBytes];
-    const bool use_ext = (resp_slot > kInlinePayloadBytes);
-    req.resp_ext = use_ext ? scratch : nullptr;
-
-    uint8_t* sink = use_ext ? scratch : inline_resp;
-    uint32_t cap  = use_ext ? sizeof(scratch) : sizeof(inline_resp);
-    uint32_t got  = 0u;
-    const Status s = run_one(m_bc, m_clock, req, sink, cap, &got, m_log);
-    if (s == Status::Ok && len > 0u) {
-        const uint32_t n = (got < len) ? got : len;
-        std::memcpy(data_out, sink, n);
-    }
-    return s;
-}
-
-
-
 RtcClient::RtcClient(BusController& bc, IClock& clock, Logger& log, SubAddress sub_address)
     : m_bc(bc)
     , m_clock(clock)
@@ -748,15 +674,113 @@ Status SpiClient::rx(uint16_t len, uint8_t* data_out)
 
 
 
+UartClient::UartClient(BusController& bc, IClock& clock, Logger& log, SubAddress sub_address)
+    : m_bc(bc)
+    , m_clock(clock)
+    , m_log(log)
+    , m_sa(sub_address)
+{
+}
+
+
+Status UartClient::tx(uint8_t const* data, uint16_t len)
+{
+    if (data == nullptr && len > 0u) {
+        return Status::HandlerError;
+    }
+    const uint32_t actual = static_cast<uint32_t>(len) + 3u;
+    if (actual > kMaxPayloadBytes) {
+        return Status::PayloadTooLarge;
+    }
+    const PayloadSizes ps   = bytes_to_payload_size(actual);
+    const uint32_t slot     = payload_size_to_bytes(ps);
+
+    Request req{};
+    req.sub_address = static_cast<uint8_t>(m_sa);
+    req.priority    = MessagePriorities::Medium;
+    req.is_read     = false;
+    req.cmd_size    = ps;
+    req.cmd_len     = slot;
+    req.resp_buf_max = 0u;
+    req.resp_ext     = nullptr;
+
+    uint8_t scratch[kMaxPayloadBytes];
+    uint8_t* buf = (slot <= kInlinePayloadBytes) ? req.cmd_inline : scratch;
+    buf[0] = static_cast<uint8_t>(UartCmd::Tx);
+    buf[1] = static_cast<uint8_t>(len & 0xFFu);
+    buf[2] = static_cast<uint8_t>((len >> 8) & 0xFFu);
+    if (len > 0u) {
+        std::memcpy(buf + 3, data, len);
+    }
+    if (slot > (3u + static_cast<uint32_t>(len))) {
+        std::memset(buf + 3 + len, 0, slot - 3u - len);
+    }
+    if (slot > kInlinePayloadBytes) {
+        req.cmd_ext = scratch;
+    } else {
+        req.cmd_ext = nullptr;
+    }
+    return run_one(m_bc, m_clock, req, nullptr, 0u, nullptr, m_log);
+}
+
+
+Status UartClient::rx(uint16_t len, uint8_t* data_out)
+{
+    if (data_out == nullptr && len > 0u) {
+        return Status::HandlerError;
+    }
+    if (static_cast<uint32_t>(len) > kMaxPayloadBytes) {
+        return Status::PayloadTooLarge;
+    }
+
+    Request req{};
+    req.sub_address = static_cast<uint8_t>(m_sa);
+    req.priority    = MessagePriorities::Medium;
+    req.is_read     = true;
+    req.cmd_inline[0] = static_cast<uint8_t>(UartCmd::Rx);
+    req.cmd_inline[1] = static_cast<uint8_t>(len & 0xFFu);
+    req.cmd_inline[2] = static_cast<uint8_t>((len >> 8) & 0xFFu);
+    stage_inline_cmd(req, 3u);
+
+    const PayloadSizes resp_ps = bytes_to_payload_size(len);
+    const uint32_t resp_slot   = payload_size_to_bytes(resp_ps);
+    req.resp_buf_max = resp_slot;
+
+    uint8_t inline_resp[kInlinePayloadBytes] = {0};
+    uint8_t scratch[kMaxPayloadBytes];
+    const bool use_ext = (resp_slot > kInlinePayloadBytes);
+    if (use_ext) {
+        req.resp_ext = scratch;
+    } else {
+        req.resp_ext = nullptr;
+    }
+
+    uint8_t* sink = use_ext ? scratch : inline_resp;
+    uint32_t cap  = use_ext ? sizeof(scratch) : sizeof(inline_resp);
+    uint32_t got  = 0u;
+    const Status s = run_one(m_bc, m_clock, req, sink, cap, &got, m_log);
+    if (s == Status::Ok && len > 0u) {
+        const uint32_t n = (got < len) ? got : len;
+        std::memcpy(data_out, sink, n);
+    }
+    return s;
+}
+
+
+
 RtClient::RtClient(IFrameTransport& transport, IClock& clock, Logger& log)
     : m_fault_observer(log)
     , m_bc(transport, clock, &m_fault_observer)
     , m_clock(clock)
     , m_log(log)
     , adc_hadc1_ch1(m_bc, m_clock, m_log, SubAddress::AdcHadc1Ch1)
+    , adc_hadc2_ch14(m_bc, m_clock, m_log, SubAddress::AdcHadc2Ch14)
     , can_hcan1(m_bc, m_clock, m_log, SubAddress::CanHcan1)
     , gpio_PB2(m_bc, m_clock, m_log, SubAddress::GpioInBankB, 2)
+    , gpio_PB14(m_bc, m_clock, m_log, SubAddress::GpioInBankB, 14)
     , gpio_PD5(m_bc, m_clock, m_log, SubAddress::GpioInBankD, 5)
+    , gpio_PD10(m_bc, m_clock, m_log, SubAddress::GpioInBankD, 10)
+    , gpio_PD11(m_bc, m_clock, m_log, SubAddress::GpioInBankD, 11)
     , gpio_PC0(m_bc, m_clock, m_log, SubAddress::GpioOutBankC, 0)
     , gpio_PD4(m_bc, m_clock, m_log, SubAddress::GpioOutBankD, 4)
     , gpio_PD12(m_bc, m_clock, m_log, SubAddress::GpioOutBankD, 12)
@@ -764,9 +788,9 @@ RtClient::RtClient(IFrameTransport& transport, IClock& clock, Logger& log)
     , gpio_PD14(m_bc, m_clock, m_log, SubAddress::GpioOutBankD, 14)
     , gpio_PD15(m_bc, m_clock, m_log, SubAddress::GpioOutBankD, 15)
     , gpio_PE3(m_bc, m_clock, m_log, SubAddress::GpioOutBankE, 3)
-    , i2c_hi2c1(m_bc, m_clock, m_log, SubAddress::I2cHi2c1)
     , rtc(m_bc, m_clock, m_log, SubAddress::Rtc)
     , spi_hspi1(m_bc, m_clock, m_log, SubAddress::SpiHspi1)
+    , uart_huart2(m_bc, m_clock, m_log, SubAddress::UartHuart2)
 {
 }
 
@@ -979,6 +1003,21 @@ Status RtClient::verify_service_hashes()
         m_log.line("ERROR", note);
         result = Status::HandlerError;
     }
+    s = get_service_hash(static_cast<uint8_t>(SubAddress::AdcHadc2Ch14), got);
+    if (s != Status::Ok) {
+        return s;
+    }
+    if (got != kServiceHashAdc) {
+        char note[160];
+        std::snprintf(note, sizeof(note),
+                      "service-hash mismatch sa=%u (%s): got=0x%08X expected=0x%08X",
+                      static_cast<unsigned>(static_cast<uint8_t>(SubAddress::AdcHadc2Ch14)),
+                      sub_address_name(static_cast<uint8_t>(SubAddress::AdcHadc2Ch14)),
+                      static_cast<unsigned>(got),
+                      static_cast<unsigned>(kServiceHashAdc));
+        m_log.line("ERROR", note);
+        result = Status::HandlerError;
+    }
     s = get_service_hash(static_cast<uint8_t>(SubAddress::CanHcan1), got);
     if (s != Status::Ok) {
         return s;
@@ -1069,21 +1108,6 @@ Status RtClient::verify_service_hashes()
         m_log.line("ERROR", note);
         result = Status::HandlerError;
     }
-    s = get_service_hash(static_cast<uint8_t>(SubAddress::I2cHi2c1), got);
-    if (s != Status::Ok) {
-        return s;
-    }
-    if (got != kServiceHashI2c) {
-        char note[160];
-        std::snprintf(note, sizeof(note),
-                      "service-hash mismatch sa=%u (%s): got=0x%08X expected=0x%08X",
-                      static_cast<unsigned>(static_cast<uint8_t>(SubAddress::I2cHi2c1)),
-                      sub_address_name(static_cast<uint8_t>(SubAddress::I2cHi2c1)),
-                      static_cast<unsigned>(got),
-                      static_cast<unsigned>(kServiceHashI2c));
-        m_log.line("ERROR", note);
-        result = Status::HandlerError;
-    }
     s = get_service_hash(static_cast<uint8_t>(SubAddress::Rtc), got);
     if (s != Status::Ok) {
         return s;
@@ -1111,6 +1135,21 @@ Status RtClient::verify_service_hashes()
                       sub_address_name(static_cast<uint8_t>(SubAddress::SpiHspi1)),
                       static_cast<unsigned>(got),
                       static_cast<unsigned>(kServiceHashSpi));
+        m_log.line("ERROR", note);
+        result = Status::HandlerError;
+    }
+    s = get_service_hash(static_cast<uint8_t>(SubAddress::UartHuart2), got);
+    if (s != Status::Ok) {
+        return s;
+    }
+    if (got != kServiceHashUart) {
+        char note[160];
+        std::snprintf(note, sizeof(note),
+                      "service-hash mismatch sa=%u (%s): got=0x%08X expected=0x%08X",
+                      static_cast<unsigned>(static_cast<uint8_t>(SubAddress::UartHuart2)),
+                      sub_address_name(static_cast<uint8_t>(SubAddress::UartHuart2)),
+                      static_cast<unsigned>(got),
+                      static_cast<unsigned>(kServiceHashUart));
         m_log.line("ERROR", note);
         result = Status::HandlerError;
     }
@@ -1332,4 +1371,66 @@ Status RtClient::sync_adjust(SyncAdjustResult* out)
         out->reload_ticks = reload;
     }
     return Status::Ok;
+}
+
+Status RtClient::transact(uint8_t sub_address,
+                          uint8_t const* cmd, uint32_t cmd_len,
+                          uint8_t* resp, uint32_t resp_cap,
+                          uint32_t* resp_len_out,
+                          bool log_success)
+{
+    if (resp_len_out != nullptr) {
+        *resp_len_out = 0u;
+    }
+    if ((cmd == nullptr && cmd_len > 0u) || (resp == nullptr && resp_cap > 0u)) {
+        return Status::HandlerError;
+    }
+    if (cmd_len > kMaxPayloadBytes || resp_cap > kMaxPayloadBytes) {
+        return Status::PayloadTooLarge;
+    }
+
+    Request req{};
+    req.sub_address = sub_address;
+    req.priority    = MessagePriorities::Medium;
+    req.is_read     = (resp_cap > 0u);
+
+    // Command: copy, then zero-pad up to the next valid payload size.
+    const PayloadSizes cmd_ps = bytes_to_payload_size(cmd_len);
+    const uint32_t cmd_slot   = payload_size_to_bytes(cmd_ps);
+    uint8_t cmd_scratch[kMaxPayloadBytes];
+    uint8_t* cmd_buf = (cmd_slot <= kInlinePayloadBytes) ? req.cmd_inline : cmd_scratch;
+    if (cmd_len > 0u) {
+        std::memcpy(cmd_buf, cmd, cmd_len);
+    }
+    if (cmd_slot > cmd_len) {
+        std::memset(cmd_buf + cmd_len, 0, cmd_slot - cmd_len);
+    }
+    req.cmd_size = cmd_ps;
+    req.cmd_len  = cmd_slot;
+    req.cmd_ext  = (cmd_slot > kInlinePayloadBytes) ? cmd_scratch : nullptr;
+
+    // Response: large slots land in a caller-owned buffer (resp_ext); the
+    // completion callback then copies the payload into `sink`.
+    uint8_t resp_ext[kMaxPayloadBytes];
+    uint8_t sink[kMaxPayloadBytes];
+    if (req.is_read) {
+        const uint32_t resp_slot = payload_size_to_bytes(bytes_to_payload_size(resp_cap));
+        req.resp_buf_max = resp_slot;
+        req.resp_ext     = (resp_slot > kInlinePayloadBytes) ? resp_ext : nullptr;
+    } else {
+        req.resp_buf_max = 0u;
+        req.resp_ext     = nullptr;
+    }
+
+    uint32_t got = 0u;
+    const Status s = run_one(m_bc, m_clock, req, sink, sizeof(sink), &got, m_log,
+                             log_success);
+    if (s == Status::Ok && req.is_read) {
+        const uint32_t n = (got < resp_cap) ? got : resp_cap;
+        std::memcpy(resp, sink, n);
+        if (resp_len_out != nullptr) {
+            *resp_len_out = n;
+        }
+    }
+    return s;
 }

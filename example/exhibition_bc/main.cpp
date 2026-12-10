@@ -32,9 +32,6 @@
 
 /* USER CODE END Includes */
 
-// NOTE: the .ioc file did not specify a baud rate for the chosen UART.
-//       The value below is a best-guess default — pass the actual
-//       baud as argv[2] if this does not match the firmware.
 static constexpr uint32_t kDefaultBaud = 115200u;
 
 /* USER CODE BEGIN Decls */
@@ -47,8 +44,7 @@ int main(int argc, char** argv)
         std::fprintf(stderr,
             "Usage: %s <serial-device> [<baud>]\n"
             "  Linux/macOS: %s /dev/ttyUSB0 115200\n"
-            "  Windows:     %s COM7 115200\n"
-            "  (NOTE: baud above is a fallback; .ioc did not specify one)\n",
+            "  Windows:     %s COM7 115200\n",
             argv[0], argv[0], argv[0]);
         return 1;
     }

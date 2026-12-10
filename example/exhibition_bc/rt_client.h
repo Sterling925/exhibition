@@ -149,22 +149,6 @@ class GpioOutputClient {
     uint8_t        m_pin_idx;
 };
 
-class I2cClient {
-    public:
-
-    I2cClient(BusController& bc, IClock& clock, Logger& log, SubAddress sub_address);
-
-    Status write_reg(uint8_t addr7, uint8_t reg, uint8_t const* data, uint8_t len);
-    Status read_reg(uint8_t addr7, uint8_t reg, uint8_t len, uint8_t* data_out);
-
-    private:
-
-    BusController& m_bc;
-    IClock&        m_clock;
-    Logger&        m_log;
-    SubAddress     m_sa;
-};
-
 class RtcClient {
     public:
 
@@ -185,6 +169,22 @@ class SpiClient {
     public:
 
     SpiClient(BusController& bc, IClock& clock, Logger& log, SubAddress sub_address);
+
+    Status tx(uint8_t const* data, uint16_t len);
+    Status rx(uint16_t len, uint8_t* data_out);
+
+    private:
+
+    BusController& m_bc;
+    IClock&        m_clock;
+    Logger&        m_log;
+    SubAddress     m_sa;
+};
+
+class UartClient {
+    public:
+
+    UartClient(BusController& bc, IClock& clock, Logger& log, SubAddress sub_address);
 
     Status tx(uint8_t const* data, uint16_t len);
     Status rx(uint16_t len, uint8_t* data_out);
@@ -346,47 +346,88 @@ class RtClient {
     ///        side). Does not send any bus transaction.
     uint32_t bc_fault_count() const { return m_bc.fault_count(); }
 
+    /// @brief Raw, blocking transaction with any sub-address, for handlers
+    ///        outside the generated API (e.g. ones registered on the RT
+    ///        from rt_user_init()).
+    /// @details Sends @p cmd (opcode first), zero-padded up to the next valid
+    ///          payload size, and blocks until the RT answers, like the
+    ///          generated methods. The command is a read when @p resp_cap
+    ///          is non-zero. The RT's handler sees the padded length, so a
+    ///          variable-length command should carry its own length field.
+    /// @param sub_address Target sub-address.
+    /// @param cmd Command payload bytes, opcode first. May be null only
+    ///        when @p cmd_len is 0.
+    /// @param cmd_len Command length in bytes, 0..kMaxPayloadBytes.
+    /// @param resp Response buffer. May be null only when @p resp_cap is 0.
+    /// @param resp_cap Largest response expected, 0..kMaxPayloadBytes;
+    ///        0 for a write.
+    /// @param resp_len_out Optional; receives the number of bytes copied
+    ///        into @p resp (the wire payload length, capped at @p resp_cap;
+    ///        wire payloads are zero-padded to a valid size).
+    /// @param log_success When false, only failures are logged. Use it for
+    ///        high-rate polling so the log doesn't grow with every call.
+    /// @return Status::Ok on success; ::HandlerError for a null buffer with
+    ///         a non-zero length; ::PayloadTooLarge for a length over
+    ///         kMaxPayloadBytes; otherwise the transaction's status.
+    Status transact(uint8_t sub_address,
+                    uint8_t const* cmd, uint32_t cmd_len,
+                    uint8_t* resp, uint32_t resp_cap,
+                    uint32_t* resp_len_out = nullptr,
+                    bool log_success = true);
+
     /// @brief Sub-address 2 (MyAdc).
     AdcClient adc_hadc1_ch1;
 
-    /// @brief Sub-address 3 (CAN1).
+    /// @brief Sub-address 3 (PC4).
+    AdcClient adc_hadc2_ch14;
+
+    /// @brief Sub-address 4 (CAN1).
     CanClient can_hcan1;
 
-    /// @brief Sub-address 4 (BOOT1).
+    /// @brief Sub-address 5 (BOOT1).
     GpioInputClient gpio_PB2;
 
-    /// @brief Sub-address 5 (OTG_FS_OverCurrent).
+    /// @brief Sub-address 5 (PB14).
+    GpioInputClient gpio_PB14;
+
+    /// @brief Sub-address 6 (OTG_FS_OverCurrent).
     GpioInputClient gpio_PD5;
 
-    /// @brief Sub-address 6 (OTG_FS_PowerSwitchOn).
+    /// @brief Sub-address 6 (PD10).
+    GpioInputClient gpio_PD10;
+
+    /// @brief Sub-address 6 (PD11).
+    GpioInputClient gpio_PD11;
+
+    /// @brief Sub-address 7 (OTG_FS_PowerSwitchOn).
     GpioOutputClient gpio_PC0;
 
-    /// @brief Sub-address 7 (Audio_RST [CS43L22_RESET]).
+    /// @brief Sub-address 8 (Audio_RST [CS43L22_RESET]).
     GpioOutputClient gpio_PD4;
 
-    /// @brief Sub-address 7 (LD4 [Green Led]).
+    /// @brief Sub-address 8 (LD4 [Green Led]).
     GpioOutputClient gpio_PD12;
 
-    /// @brief Sub-address 7 (LD3 [Orange Led]).
+    /// @brief Sub-address 8 (LD3 [Orange Led]).
     GpioOutputClient gpio_PD13;
 
-    /// @brief Sub-address 7 (LD5 [Red Led]).
+    /// @brief Sub-address 8 (LD5 [Red Led]).
     GpioOutputClient gpio_PD14;
 
-    /// @brief Sub-address 7 (LD6 [Blue Led]).
+    /// @brief Sub-address 8 (LD6 [Blue Led]).
     GpioOutputClient gpio_PD15;
 
-    /// @brief Sub-address 8 (CS_I2C/SPI [LIS302DL_CS_I2C/SPI]).
+    /// @brief Sub-address 9 (CS_I2C/SPI [LIS302DL_CS_I2C/SPI]).
     GpioOutputClient gpio_PE3;
-
-    /// @brief Sub-address 9 (I2C1).
-    I2cClient i2c_hi2c1;
 
     /// @brief Sub-address 10 (RTC).
     RtcClient rtc;
 
     /// @brief Sub-address 11 (SPI1).
     SpiClient spi_hspi1;
+
+    /// @brief Sub-address 12 (USART2).
+    UartClient uart_huart2;
 
 };
 

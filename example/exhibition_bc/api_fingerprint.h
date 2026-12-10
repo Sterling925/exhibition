@@ -11,6 +11,6 @@
 ///          RT's runtime fingerprint via the system handler
 ///          (sub-address 1, opcode 0x01) and compares to confirm
 ///          both sides were built from the same .ioc.
-constexpr uint32_t kApiFingerprint = 0xA084EED3u;
+constexpr uint32_t kApiFingerprint = 0x002572C2u;
 
 #endif // API_FINGERPRINT_H

@@ -13,7 +13,6 @@
 #include "main.h"
 #include "adc.h"
 #include "can.h"
-#include "i2c.h"
 #include "rtc.h"
 #include "spi.h"
 #include "usart.h"
@@ -22,33 +21,46 @@
 #include "rt/sub_addresses.h"
 #include "rt/service_hashes.h"
 #include "rt/transports/sys_tick_clock.h"
-#include "rt/transports/uart_frame_transport.h"
+#include "rt/transports/usb_cdc_frame_transport.h"
 #include "rt/devices/adc_handler.h"
 #include "rt/devices/can_handler.h"
 #include "rt/devices/gpio_input_handler.h"
 #include "rt/devices/gpio_output_handler.h"
-#include "rt/devices/i2c_handler.h"
 #include "rt/devices/rtc_handler.h"
 #include "rt/devices/spi_handler.h"
+#include "rt/devices/uart_handler.h"
 
-static UartFrameTransport g_transport(&huart2);
+extern "C" uint8_t CDC_Transmit_FS(uint8_t* buf, uint16_t len);
+static UsbCdcFrameTransport g_transport(CDC_Transmit_FS);
+extern "C" void exhibition_usb_rx(uint8_t const* buf, uint32_t len)
+{
+    g_transport.deposit_rx(buf, len);
+}
 static SysTickClock g_clock;
 static FaultCounter g_fault_counter;
 static OffsetSmoother g_offset_smoother;
-static SystemHandler g_system_handler(10, g_clock, g_fault_counter, g_offset_smoother);
+static SystemHandler g_system_handler(11, g_clock, g_fault_counter, g_offset_smoother);
 
 static AdcHandler g_adc_hadc1_ch1(&hadc1, 1, g_clock);
+static AdcHandler g_adc_hadc2_ch14(&hadc2, 14, g_clock);
 static CanHandler g_can_hcan1(&hcan1, g_clock);
-static GpioInputBankHandler g_gpio_in_bank_B(GPIOB, 0x0004, g_clock);
-static GpioInputBankHandler g_gpio_in_bank_D(GPIOD, 0x0020, g_clock);
+static GpioInputBankHandler g_gpio_in_bank_B(GPIOB, 0x4004, g_clock);
+static GpioInputBankHandler g_gpio_in_bank_D(GPIOD, 0x0C20, g_clock);
 static GpioOutputBankHandler g_gpio_out_bank_C(GPIOC, 0x0001, g_clock);
 static GpioOutputBankHandler g_gpio_out_bank_D(GPIOD, 0xF010, g_clock);
 static GpioOutputBankHandler g_gpio_out_bank_E(GPIOE, 0x0008, g_clock);
-static I2cHandler g_i2c_hi2c1(&hi2c1, g_clock);
 static RtcHandler g_rtc(&hrtc);
 static SpiHandler g_spi_hspi1(&hspi1, g_clock);
+static UartHandler g_uart_huart2(&huart2, g_clock);
 
 static RemoteTerminal g_rt(g_transport, g_clock, g_fault_counter);
+
+// Weak default for the optional user hook declared in device_registry.h.
+// A definition in user code replaces it at link time.
+__attribute__((weak)) void rt_user_init(RemoteTerminal& rt)
+{
+    (void)rt;
+}
 
 void init_rt()
 {
@@ -59,15 +71,18 @@ void init_rt()
     g_system_handler.set_rx_time_source(&g_rt);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::System), &g_system_handler, kServiceHashSystem);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::AdcHadc1Ch1), &g_adc_hadc1_ch1, kServiceHashAdc);
+    g_rt.register_handler(static_cast<uint8_t>(SubAddress::AdcHadc2Ch14), &g_adc_hadc2_ch14, kServiceHashAdc);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::CanHcan1), &g_can_hcan1, kServiceHashCan);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::GpioInBankB), &g_gpio_in_bank_B, kServiceHashGpioIn);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::GpioInBankD), &g_gpio_in_bank_D, kServiceHashGpioIn);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::GpioOutBankC), &g_gpio_out_bank_C, kServiceHashGpioOut);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::GpioOutBankD), &g_gpio_out_bank_D, kServiceHashGpioOut);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::GpioOutBankE), &g_gpio_out_bank_E, kServiceHashGpioOut);
-    g_rt.register_handler(static_cast<uint8_t>(SubAddress::I2cHi2c1), &g_i2c_hi2c1, kServiceHashI2c);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::Rtc), &g_rtc, kServiceHashRtc);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::SpiHspi1), &g_spi_hspi1, kServiceHashSpi);
+    g_rt.register_handler(static_cast<uint8_t>(SubAddress::UartHuart2), &g_uart_huart2, kServiceHashUart);
+    // Let user code register its own handlers (no-op unless defined).
+    rt_user_init(g_rt);
 }
 
 void tick_rt()

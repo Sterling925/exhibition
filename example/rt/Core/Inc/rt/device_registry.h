@@ -23,4 +23,18 @@ void tick_rt();
 }
 #endif
 
+#ifdef __cplusplus
+class RemoteTerminal;
+
+/// @brief Optional user hook, called once at the end of `init_rt()`,
+///        after every generated handler is registered.
+/// @details Define it in your own source file (outside the generated
+///          folders, so regeneration never touches it) to register extra
+///          ISubAddressHandler instances on unused sub-addresses, e.g.
+///          `rt.register_handler(30, &my_handler, kMyServiceHash);`.
+///          `device_registry.cpp` provides an empty weak default, so a
+///          project that does not define it is unaffected.
+void rt_user_init(RemoteTerminal& rt);
+#endif
+
 #endif // DEVICE_REGISTRY_H

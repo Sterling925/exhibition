@@ -9,9 +9,9 @@ This guide was auto-generated alongside the rest of `exhibition_rt/` and referen
 
 ## 1. What this is
 
-The Remote Terminal (RT) is a single-threaded, polling-based slave that listens on **USART2** (HAL handle `huart2`) and dispatches incoming commands to the device handlers listed below. There is no RTOS dependency: the RT advances one step per call to `tick_rt()` and returns immediately if there is nothing to do.
+The Remote Terminal (RT) is a single-threaded, polling-based slave that listens on **USB_OTG_FS** as a USB CDC virtual COM port (USB FS). Once the board enumerates, the host operating system exposes the link as a standard serial device — `/dev/ttyACM*` on Linux, `COMx` on Windows — so the BC side can drive it through its normal serial transport. There is no RTOS dependency: the RT advances one step per call to `tick_rt()` and returns immediately if there is nothing to do.
 
-API fingerprint for this build: `0xA084EED3`. The BC can read this back over the wire via the system handler to confirm both sides agree on the device layout.
+API fingerprint for this build: `0x002572C2`. The BC can read this back over the wire via the system handler to confirm both sides agree on the device layout.
 
 Every sub-address (including the system handler) also answers a universal command, opcode `0x00` (`GET_SERVICE_HASH`), returning a per-service API hash over just that service's command vocabulary. When the global fingerprint check fails, the BC's `verify_service_hashes()` reads each sub-address's hash to pinpoint which device handler diverged.
 
@@ -21,21 +21,25 @@ Every sub-address (including the system handler) also answers a universal comman
 |------------:|------|----------|-------|
 | 1 | System | `g_system_handler` | reserved (fingerprint / device count) |
 | 2 | ADC | `g_adc_hadc1_ch1` | MyAdc |
-| 3 | CAN | `g_can_hcan1` | CAN1 |
-| 4 | GPIO input | `g_gpio_in_bank_B` | GPIO input bank B |
-| 5 | GPIO input | `g_gpio_in_bank_D` | GPIO input bank D |
-| 6 | GPIO output | `g_gpio_out_bank_C` | GPIO output bank C |
-| 7 | GPIO output | `g_gpio_out_bank_D` | GPIO output bank D |
-| 8 | GPIO output | `g_gpio_out_bank_E` | GPIO output bank E |
-| 9 | I2C | `g_i2c_hi2c1` | I2C1 |
+| 3 | ADC | `g_adc_hadc2_ch14` | PC4 |
+| 4 | CAN | `g_can_hcan1` | CAN1 |
+| 5 | GPIO input | `g_gpio_in_bank_B` | GPIO input bank B |
+| 6 | GPIO input | `g_gpio_in_bank_D` | GPIO input bank D |
+| 7 | GPIO output | `g_gpio_out_bank_C` | GPIO output bank C |
+| 8 | GPIO output | `g_gpio_out_bank_D` | GPIO output bank D |
+| 9 | GPIO output | `g_gpio_out_bank_E` | GPIO output bank E |
 | 10 | RTC | `g_rtc` | RTC |
 | 11 | SPI | `g_spi_hspi1` | SPI1 |
+| 12 | UART | `g_uart_huart2` | USART2 |
 
 ## 3. STM32CubeMX prerequisites
 
 Before integrating, confirm the following in your `.ioc` (open in STM32CubeMX and regenerate code if you change anything):
 
-- **USART2** is enabled and `MX_USART2_UART_Init()` (or `MX_USART2_Init()`, depending on your HAL version) is called from the generated `main` before the main loop. Polling mode is sufficient — no global interrupt is required.
+- **USB_OTG_FS** is enabled with the USB middleware configured as a CDC device class for FS (the matching CubeMX entry is `USB_DEVICE.CLASS_NAME_FS = CDC`).
+- `MX_USB_DEVICE_Init()` is called from the generated `main` before the main loop.
+- The USB peripheral clock source is set to 48 MHz (HSI48, the PLL Q output, or `MSI` on L4 — CubeMX flags the right option). CDC will silently fail to enumerate if this is wrong.
+- You will install a small hook in the CubeMX-generated `USB_DEVICE/App/usbd_cdc_if.c` to forward received bytes to the RT — see section 5a below.
 - **SysTick** is running so `HAL_GetTick()` returns a monotonically-increasing millisecond count. This is the default for CubeMX projects; do not disable it.
 - Every peripheral listed in section 2 above is enabled in the `.ioc` and the CubeMX-generated HAL handle (`hadc1`, `htim2`, etc.) matches the name baked into `device_registry.cpp`. If you rename a peripheral, re-run `exhibition` against the updated `.ioc`.
 
@@ -66,7 +70,7 @@ int main(void)
     HAL_Init();
     SystemClock_Config();
     MX_GPIO_Init();
-    MX_USART2_UART_Init();   // and the other MX_*_Init() calls CubeMX generated
+    MX_USB_DEVICE_Init();   // and the other MX_*_Init() calls CubeMX generated
     /* ...other MX_*_Init() calls... */
 
     /* USER CODE BEGIN 2 */
@@ -84,15 +88,34 @@ int main(void)
 
 Call `tick_rt()` as often as you can afford. It is non-blocking and returns immediately when the transport has no pending bytes; long stretches between calls translate directly into request latency on the bus.
 
+## 5a. Install the USB CDC receive hook
+
+The CubeMX USB CDC middleware delivers received bytes through a callback in `USB_DEVICE/App/usbd_cdc_if.c` named `CDC_Receive_FS`. The generated `device_registry.cpp` exports a C-linkage forwarder `exhibition_usb_rx(buf, len)` that pushes the bytes into the RT's ring buffer; you need to call it from `CDC_Receive_FS` so the bytes actually reach the scheduler.
+
+Open `USB_DEVICE/App/usbd_cdc_if.c`, locate the function below, and add the two lines marked NEW inside the existing `USER CODE BEGIN 6` fence (so they survive CubeMX regeneration):
+
+```c
+static int8_t CDC_Receive_FS(uint8_t* Buf, uint32_t* Len)
+{
+  /* USER CODE BEGIN 6 */
+  extern void exhibition_usb_rx(uint8_t const* buf, uint32_t len); /* NEW */
+  exhibition_usb_rx(Buf, *Len);                                    /* NEW */
+  USBD_CDC_SetRxBuffer(&hUsbDeviceFS, &Buf[0]);
+  USBD_CDC_ReceivePacket(&hUsbDeviceFS);
+  return (USBD_OK);
+  /* USER CODE END 6 */
+}
+```
+
+Place the `exhibition_usb_rx(...)` call **before** `USBD_CDC_ReceivePacket(...)` so the next OUT transfer is re-armed promptly — the hook only copies bytes into a ring buffer, so the time it spends in the callback is negligible.
+
 ## 6. Verify the integration end-to-end
 
-Your generated devices include a GPIO output (`OTG_FS_PowerSwitchOn`, on bank sub-address 6). Use it as the smoke test:
+Your generated devices include a GPIO output (`OTG_FS_PowerSwitchOn`, on bank sub-address 7). Use it as the smoke test:
 
 1. Build and flash the firmware.
 2. On the host side, build the BC project that was generated in the sibling `exhibition_bc/` folder (`cmake --preset Debug && cmake --build --preset Debug` in that directory).
-3. Wire **USART2** (TX/RX/GND) between the board and the host serial adapter, then run `./exhibition_bc /dev/ttyUSB0 115200` (Linux) or `./exhibition_bc.exe COM7 115200` (Windows)
-
-> **Note:** Your `.ioc` did not specify a baud rate for the chosen UART; the value above is a fallback. Override it from the BC command line if your firmware uses a different baud.
+3. Plug the board's **USB_OTG_FS** USB cable into the host. Once the board enumerates as a CDC device, run `./exhibition_bc /dev/ttyACM0 115200` (Linux) or `./exhibition_bc.exe COM7 115200` (Windows) — the baud argument is required by the BC even though USB CDC ignores it.
 4. The relevant lines in `main.cpp` are:
 
 ```cpp
@@ -102,7 +125,7 @@ client.gpio_PC0.clear();  // drives OTG_FS_PowerSwitchOn low
 
 5. Confirm the LED tied to **OTG_FS_PowerSwitchOn** toggles. If it does, the wire protocol, transport, scheduler, and your `tick_rt()` call site are all correct.
 
-If the BC reports timeouts instead of `Status::Ok`, the most common causes are: `init_rt()` not being called (no handler registered), `tick_rt()` not being called from the main loop (no scheduler progress), or the host serial adapter being connected to the wrong UART.
+If the BC reports timeouts instead of `Status::Ok`, the most common causes are: `init_rt()` not being called (no handler registered), `tick_rt()` not being called from the main loop (no scheduler progress), or the host opening the wrong /dev/ttyACM* or COM port, or the `exhibition_usb_rx` hook not being installed in `usbd_cdc_if.c`.
 
 ## 7. Where to learn more
 
