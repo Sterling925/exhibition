@@ -79,6 +79,7 @@ fn rich_fixture() -> DeviceSet {
         pwms: vec![pwm],
         qspis: vec![],
         rtcs: vec![],
+        iwdg: None,
         layout: ProjectLayout::default(),
     }
 }
@@ -665,6 +666,129 @@ fn t11() {
     assert!(source.contains("bool log_success = true)"), "run_one takes log_success");
     assert!(source.contains("if (ctx.status != Status::Ok || log_success) {"),
             "run_one always logs failures, and successes only when asked");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+
+/// t12
+///
+/// Verify the generated `main.cpp` time-sync summary does not print the SysTick
+/// reload: `reload_ticks()` is only filled by `sync_adjust()`, which the
+/// generated sequence never calls, so the value would always read 0. The
+/// accessor's doc must say the same.
+#[test]
+fn t12() {
+    let devices = rich_fixture();
+    let transport = rt_transport();
+    let art = build_artifacts(&devices, &transport).unwrap();
+
+    let tmp = unique_tmp_dir("exhibition_bc_t12");
+    std::fs::create_dir_all(&tmp).expect("mkdir");
+    write_bc_project(&tmp, &art.slots, &transport, &art.manifest_files, art.fingerprint)
+        .unwrap();
+    let project = tmp.join(BC_OUTPUT_DIR_NAME);
+
+    let main = std::fs::read_to_string(project.join("main.cpp")).unwrap();
+    assert!(main.contains("path delay = %.3f (units 1e-%u s)\\n\""),
+            "the summary still prints offset and path delay");
+    let code: Vec<&str> = main.lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .collect();
+    assert!(!code.iter().any(|l| l.contains("reload_ticks()") || l.contains("systick reload")),
+            "the generated sequence must not print the never-read reload");
+    assert!(!code.iter().any(|l| l.contains("sync_adjust(")),
+            "the generated sequence must not step the RT's reload");
+
+    let header = std::fs::read_to_string(project.join("rt_client.h")).unwrap();
+    assert!(header.contains("0 until the first\n    ///        successful sync_adjust()"),
+            "reload_ticks() doc names sync_adjust() as its source");
+    assert!(!header.contains("0 until has_sync()."), "stale doc removed");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+
+/// t13
+///
+/// Verify the BC client exposes the communication watchdog: the header ships,
+/// `rt_client.h` declares `comms_watchdog_enable` / `comms_watchdog_disable`,
+/// and `rt_client.cpp` sends the matching system opcodes, checking the limit
+/// range locally with the same `CommsWatchdog::limit_valid` the RT uses.
+#[test]
+fn t13() {
+    let devices = rich_fixture();
+    let transport = rt_transport();
+    let art = build_artifacts(&devices, &transport).unwrap();
+
+    let tmp = unique_tmp_dir("exhibition_bc_t13");
+    std::fs::create_dir_all(&tmp).expect("mkdir");
+    write_bc_project(&tmp, &art.slots, &transport, &art.manifest_files, art.fingerprint)
+        .unwrap();
+    let project = tmp.join(BC_OUTPUT_DIR_NAME);
+
+    assert!(project.join("communication").join("comms_watchdog.h").is_file(),
+            "comms_watchdog.h ships with the BC");
+
+    let header = std::fs::read_to_string(project.join("rt_client.h")).unwrap();
+    assert!(header.contains("#include \"communication/comms_watchdog.h\""));
+    assert!(header.contains("    Status comms_watchdog_enable(uint32_t milliseconds_limit);"));
+    assert!(header.contains("    Status comms_watchdog_disable();"));
+
+    let source = std::fs::read_to_string(project.join("rt_client.cpp")).unwrap();
+    let enable = &source[source.find("Status RtClient::comms_watchdog_enable(").expect("enable defined")..];
+    let enable = &enable[..enable.find("\n}\n").expect("end of enable")];
+    assert!(enable.contains("if (!CommsWatchdog::limit_valid(milliseconds_limit)) {"));
+    assert!(enable.contains("req.cmd_inline[0] = static_cast<uint8_t>(SystemCmd::CommsWatchdogEnable);"));
+    assert!(enable.contains("emplace_u32_le(req.cmd_inline + 1, milliseconds_limit);"));
+    assert!(enable.contains("stage_inline_cmd(req, CommsWatchdog::kEnableCmdBytes);"));
+    assert!(enable.contains("req.is_read      = false;"), "enable is a write");
+
+    let disable = &source[source.find("Status RtClient::comms_watchdog_disable()").expect("disable defined")..];
+    let disable = &disable[..disable.find("\n}\n").expect("end of disable")];
+    assert!(disable.contains("req.cmd_inline[0] = static_cast<uint8_t>(SystemCmd::CommsWatchdogDisable);"));
+    assert!(disable.contains("req.is_read      = false;"), "disable is a write");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+
+/// t14
+///
+/// Verify the BC client reads the RT's reset cause: `common/reset_cause.h`
+/// ships, `rt_client.h` declares `get_reset_cause`, `rt_client.cpp` sends
+/// GET_RESET_CAUSE as a read and rejects a short response, and the generated
+/// `main.cpp` prints the decoded cause at startup.
+#[test]
+fn t14() {
+    let devices = rich_fixture();
+    let transport = rt_transport();
+    let art = build_artifacts(&devices, &transport).unwrap();
+
+    let tmp = unique_tmp_dir("exhibition_bc_t14");
+    std::fs::create_dir_all(&tmp).expect("mkdir");
+    write_bc_project(&tmp, &art.slots, &transport, &art.manifest_files, art.fingerprint)
+        .unwrap();
+    let project = tmp.join(BC_OUTPUT_DIR_NAME);
+
+    assert!(project.join("common").join("reset_cause.h").is_file(),
+            "reset_cause.h ships with the BC");
+
+    let header = std::fs::read_to_string(project.join("rt_client.h")).unwrap();
+    assert!(header.contains("#include \"common/reset_cause.h\""));
+    assert!(header.contains("    Status get_reset_cause(uint32_t& cause_out);"));
+
+    let source = std::fs::read_to_string(project.join("rt_client.cpp")).unwrap();
+    let get = &source[source.find("Status RtClient::get_reset_cause(").expect("defined")..];
+    let get = &get[..get.find("\n}\n").expect("end of get_reset_cause")];
+    assert!(get.contains("req.cmd_inline[0] = static_cast<uint8_t>(SystemCmd::GetResetCause);"));
+    assert!(get.contains("req.is_read      = true;"), "a read");
+    assert!(get.contains("if (got < ResetCause::kRespBytes) {\n        return Status::HandlerError;"),
+            "a short response is an error:\n{}", get);
+
+    let main = std::fs::read_to_string(project.join("main.cpp")).unwrap();
+    assert!(main.contains("if (client.get_reset_cause(reset_cause) == Status::Ok) {"));
+    assert!(main.contains("ResetCause::name(ResetCause::primary(reset_cause))"));
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

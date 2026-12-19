@@ -10,6 +10,7 @@
 #include "../api_fingerprint.h"
 #include "../generated/command_ids.h"
 #include "../common/helper_functions.h"
+#include "../communication/scheduler.h"
 
 
 
@@ -19,17 +20,21 @@
 
 
 SystemHandler::SystemHandler(uint16_t device_count, IClock& clock,
-                             const FaultCounter& fault_counter, OffsetSmoother& smoother)
+                             const FaultCounter& fault_counter, OffsetSmoother& smoother,
+                             CommsWatchdog& comms_watchdog)
     : m_device_count(device_count)
     , m_clock(clock)
     , m_fault_counter(fault_counter)
     , m_smoother(smoother)
+    , m_comms_watchdog(comms_watchdog)
+    , m_rx_time_source(nullptr)
     , m_filter()
     , m_last_filter_epoch(0)
     , m_have_filter_epoch(false)
     , m_phase_anchor()
     , m_last_disc()
     , m_reset_pending(false)
+    , m_reset_cause(0u)
 {
 }
 
@@ -97,8 +102,11 @@ Status SystemHandler::handle(const MessageHeader& cmd_header,
             return Status::Ok;
         }
         case SystemCmd::SyncProbe: {
-            // Capture the receive instant (T2) before any other work.
-            const uint32_t rx_now = m_clock.now_ms();
+            // Receive instant (T2): the command header's arrival when the RT is
+            // wired as the source, else the handler entry time.
+            const uint32_t rx_now = (m_rx_time_source != nullptr)
+                                        ? m_rx_time_source->cmd_header_rx_ms()
+                                        : m_clock.now_ms();
             if (cmd_header.get_size_bytes() < kSyncCmdBytes ||
                 resp_buf_max < kSyncProbeRespBytes) {
                 return Status::HandlerError;
@@ -258,12 +266,43 @@ Status SystemHandler::handle(const MessageHeader& cmd_header,
             assert(resp_len_out <= resp_buf_max);   // invariant after the size check
             return Status::Ok;
         }
+        case SystemCmd::CommsWatchdogEnable: {
+            // Command payload: [opcode, uint32 limit_ms (LE)]. Write-only.
+            if (cmd_header.get_size_bytes() < CommsWatchdog::kEnableCmdBytes) {
+                if (resp_buf_max >= 1) {
+                    resp_buf[0] = 0xE0;   // malformed / short payload
+                    resp_len_out = 1;
+                }
+                return Status::HandlerError;
+            }
+            const uint32_t limit_ms = extract_u32_le(cmd_payload + 1);
+            if (!m_comms_watchdog.enable(limit_ms)) {
+                if (resp_buf_max >= 1) {
+                    resp_buf[0] = 0xE1;   // limit out of range
+                    resp_len_out = 1;
+                }
+                return Status::HandlerError;
+            }
+            return Status::Ok;
+        }
+        case SystemCmd::CommsWatchdogDisable: {
+            m_comms_watchdog.disable();
+            return Status::Ok;
+        }
         case SystemCmd::GetMessageFaultCounter: {
             if (resp_buf_max < 4) {
                 return Status::HandlerError;
             }
             emplace_u32_le(resp_buf, m_fault_counter.value());
             resp_len_out = 4;
+            return Status::Ok;
+        }
+        case SystemCmd::GetResetCause: {
+            if (resp_buf_max < ResetCause::kRespBytes) {
+                return Status::HandlerError;
+            }
+            emplace_u32_le(resp_buf, m_reset_cause);
+            resp_len_out = ResetCause::kRespBytes;
             return Status::Ok;
         }
         default:

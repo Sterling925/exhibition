@@ -8,7 +8,8 @@
 compile_error!("This file is only to be used in test build");
 
 
-use super::{parse_path, parse_str};
+use super::{parse_path, parse_str, parse_str_logged};
+use crate::gen_log::GenLog;
 
 /// t1
 ///
@@ -241,9 +242,9 @@ PA0.GPIO_Label=BATTERY_VOLTAGE
 /// t10
 ///
 /// Parse a DAC fixture covering both signal shapes: `DAC1_OUT1` (peripheral
-/// number explicit) and `DAC_OUT2` (peripheral number implicit, defaults to
-/// 1). Both should land under `id == "hdac1"`, with their channels carried
-/// through.
+/// number explicit) lands on `hdac1`, and `DAC_OUT2` (un-numbered, as on
+/// STM32F4) lands on `hdac`, matching the handle CubeMX declares for each.
+/// Channels are carried through.
 #[test]
 fn t10() {
     let ioc = "\
@@ -253,24 +254,31 @@ PA5.Signal=DAC_OUT2
     let set = parse_str(ioc).expect("parse should succeed");
 
     assert_eq!(set.dacs.len(), 2);
-    // Sorted by id then channel: both have id "hdac1", channel 1 first then 2.
-    assert_eq!(set.dacs[0].id(), "hdac1");
-    assert_eq!(set.dacs[0].channel(), 1);
+    // Sorted by id then channel: "hdac" sorts before "hdac1".
+    assert_eq!(set.dacs[0].id(), "hdac");
+    assert_eq!(set.dacs[0].channel(), 2);
     assert_eq!(set.dacs[1].id(), "hdac1");
-    assert_eq!(set.dacs[1].channel(), 2);
+    assert_eq!(set.dacs[1].channel(), 1);
 }
 
 /// t11
 ///
-/// Parse a PWM fixture: one positive channel (`TIM2_CH1`) and one
-/// complementary output (`TIM1_CH1N`). Only the positive channel produces
-/// a `Pwm`; the complementary output is silently ignored.
+/// Parse a PWM fixture in the form CubeMX writes for a channel set to a PWM
+/// mode: the pin carries the shared name `S_TIM2_CH1`, and its
+/// `SH.S_TIM2_CH1.0` entry resolves it to `TIM2_CH1` in `PWM Generation1
+/// CH1`. A complementary output (`TIM1_CH1N`) is also present. Only the
+/// positive channel produces a `Pwm`; the complementary output is ignored.
 #[test]
 fn t11() {
     let ioc = "\
-PA0.Signal=TIM2_CH1
+Mcu.IP0=TIM1
+Mcu.IP1=TIM2
+Mcu.IPNb=2
+PA0.Signal=S_TIM2_CH1
 PA0.GPIO_Label=FAN_PWM
 PB0.Signal=TIM1_CH1N
+SH.S_TIM2_CH1.0=TIM2_CH1,PWM Generation1 CH1
+SH.S_TIM2_CH1.ConfNb=1
 ";
     let set = parse_str(ioc).expect("parse should succeed");
 
@@ -830,4 +838,335 @@ PA1.Signal=UART4_RX
     assert_eq!(tx.id(), "PA0");
     assert!(bus.rx().is_some());
     assert!(bus.is_valid().is_ok());
+}
+
+/// t37
+///
+/// A shared timer channel only becomes a `Pwm` when its mode is a PWM
+/// Generation mode and its timer is enabled. `PA6` is TIM3 channel 1 in
+/// Input Capture mode; `PA7` is a TIM14 PWM channel but `TIM14` is not in
+/// the `Mcu.IP*` list. Neither yields a `Pwm`, and the generation report
+/// names the reason for each.
+#[test]
+fn t37() {
+    let ioc = "\
+Mcu.IP0=TIM3
+Mcu.IPNb=1
+PA6.Signal=S_TIM3_CH1
+PA7.Signal=S_TIM14_CH1
+SH.S_TIM3_CH1.0=TIM3_CH1,Input_Capture1_from_TI1
+SH.S_TIM3_CH1.ConfNb=1
+SH.S_TIM14_CH1.0=TIM14_CH1,PWM Generation1 CH1
+SH.S_TIM14_CH1.ConfNb=1
+";
+    let mut log = GenLog::new();
+    let set = parse_str_logged(ioc, &mut log).expect("parse should succeed");
+    assert!(set.pwms.is_empty());
+
+    let report = log.render();
+    assert!(
+        report.contains("timer mode `Input_Capture1_from_TI1`, not PWM Generation"),
+        "report should explain the non-PWM timer mode:\n{}", report,
+    );
+    assert!(
+        report.contains("`TIM14_CH1` belongs to a peripheral that is not enabled"),
+        "report should explain the disabled timer:\n{}", report,
+    );
+}
+
+/// t38
+///
+/// CubeMX writes an EXTI pin as the shared name `GPXTI<n>`, resolved to
+/// `GPIO_EXTI<n>` by its `SH.` entry. Both the dash-decorated `PA0-WKUP` and
+/// plain `PE1` become labelled GPIO inputs, and the generation report shows
+/// the resolution.
+#[test]
+fn t38() {
+    let ioc = "\
+PA0-WKUP.GPIO_Label=B1 [Blue PushButton]
+PA0-WKUP.Signal=GPXTI0
+PE1.GPIO_Label=MEMS_INT2
+PE1.Signal=GPXTI1
+SH.GPXTI0.0=GPIO_EXTI0
+SH.GPXTI0.ConfNb=1
+SH.GPXTI1.0=GPIO_EXTI1
+SH.GPXTI1.ConfNb=1
+";
+    let mut log = GenLog::new();
+    let set = parse_str_logged(ioc, &mut log).expect("parse should succeed");
+
+    assert_eq!(set.gpios.len(), 2);
+    assert_eq!(set.gpios[0].id(), "PA0");
+    assert_eq!(set.gpios[0].name(), "B1 [Blue PushButton]");
+    assert!(!set.gpios[0].output());
+    assert_eq!(set.gpios[1].id(), "PE1");
+    assert_eq!(set.gpios[1].name(), "MEMS_INT2");
+    assert!(!set.gpios[1].output());
+
+    assert!(log.render().contains("signal `GPXTI0` -> `GPIO_EXTI0`"));
+}
+
+/// t39
+///
+/// A DAC output written as the shared name `COMP_DAC1_group` (STM32F4)
+/// resolves through `SH.COMP_DAC1_group.0=DAC_OUT1,DAC_OUT1` to channel 1
+/// of the un-numbered `DAC`, whose handle is `hdac`.
+#[test]
+fn t39() {
+    let ioc = "\
+Mcu.IP0=DAC
+Mcu.IPNb=1
+PA4.Signal=COMP_DAC1_group
+SH.COMP_DAC1_group.0=DAC_OUT1,DAC_OUT1
+SH.COMP_DAC1_group.ConfNb=1
+";
+    let set = parse_str(ioc).expect("parse should succeed");
+
+    assert_eq!(set.dacs.len(), 1);
+    let dac = &set.dacs[0];
+    assert_eq!(dac.id(), "hdac");
+    assert_eq!(dac.channel(), 1);
+    assert_eq!(dac.pin().id(), "PA4");
+}
+
+/// t40
+///
+/// A shared analog pin lists every configuration it can take, enabled or
+/// not. With `DAC1` enabled, `SharedAnalog_PA5` resolves to its first usable
+/// configuration, `DAC1_OUT2`. With nothing enabled (as in `test.ioc`, see
+/// t15), the `DAC1_OUT2` configuration is rejected and the trailing
+/// `GPIO_Analog` pin mode is not turned into a digital input, so the pin
+/// yields no device at all.
+#[test]
+fn t40() {
+    let shared = "\
+PA5.Signal=SharedAnalog_PA5
+SH.SharedAnalog_PA5.0=DAC1_OUT2
+SH.SharedAnalog_PA5.1=GPIO_Analog
+SH.SharedAnalog_PA5.ConfNb=2
+";
+
+    let enabled = parse_str(&format!("Mcu.IP0=DAC1\nMcu.IPNb=1\n{}", shared))
+        .expect("parse should succeed");
+    assert_eq!(enabled.dacs.len(), 1);
+    assert_eq!(enabled.dacs[0].id(), "hdac1");
+    assert_eq!(enabled.dacs[0].channel(), 2);
+    assert!(enabled.gpios.is_empty());
+
+    let disabled = parse_str(shared).expect("parse should succeed");
+    assert!(disabled.dacs.is_empty());
+    assert!(disabled.gpios.is_empty());
+}
+
+/// Discovery-board-like ADC1 setup shared by t41-t43: the regular sequence
+/// converts IN1 (3 cycles) and IN8 (480 cycles); PA1, PB0 and PB1 are
+/// `ADCx` pins that CubeMX assigned to ADC1 through `SH.` entries. IN9 (PB1)
+/// is assigned to ADC1 but not in the sequence.
+const ADC1_FIXTURE: &str = "\
+ADC1.Channel-0\\#ChannelRegularConversion=ADC_CHANNEL_1
+ADC1.Rank-0\\#ChannelRegularConversion=1
+ADC1.SamplingTime-0\\#ChannelRegularConversion=ADC_SAMPLETIME_3CYCLES
+ADC1.Channel-1\\#ChannelRegularConversion=ADC_CHANNEL_8
+ADC1.Rank-1\\#ChannelRegularConversion=2
+ADC1.SamplingTime-1\\#ChannelRegularConversion=ADC_SAMPLETIME_480CYCLES
+Mcu.IP0=ADC1
+Mcu.IPNb=1
+PA1.Signal=ADCx_IN1
+PB0.Signal=ADCx_IN8
+PB1.Signal=ADCx_IN9
+SH.ADCx_IN1.0=ADC1_IN1,IN1
+SH.ADCx_IN1.ConfNb=1
+SH.ADCx_IN8.0=ADC1_IN8,IN8
+SH.ADCx_IN8.ConfNb=1
+SH.ADCx_IN9.0=ADC1_IN9,IN9
+SH.ADCx_IN9.ConfNb=1
+";
+
+/// t41
+///
+/// Every `ADCx` pin CubeMX assigned to ADC1 becomes its own `Adc` on
+/// `hadc1` with its own channel, including IN9, which is not in the
+/// conversion sequence: the generated handler selects its channel before
+/// each conversion, so the sequence no longer limits which pins are usable.
+#[test]
+fn t41() {
+    let set = parse_str(ADC1_FIXTURE).expect("parse should succeed");
+
+    let got: Vec<(&str, u8, &str)> = set.adcs.iter()
+        .map(|a| (a.id(), a.channel(), a.pin().id()))
+        .collect();
+    assert_eq!(got, vec![("hadc1", 1, "PA1"), ("hadc1", 8, "PB0"), ("hadc1", 9, "PB1")]);
+}
+
+/// t42
+///
+/// Each `Adc` carries a sampling time: a channel in the sequence keeps its
+/// own (IN1: 3 cycles, IN8: 480 cycles), and a channel outside it (IN9)
+/// takes the time of the sequence's first entry.
+#[test]
+fn t42() {
+    let set = parse_str(ADC1_FIXTURE).expect("parse should succeed");
+
+    let times: Vec<(u8, Option<&str>)> = set.adcs.iter()
+        .map(|a| (a.channel(), a.sampling_time()))
+        .collect();
+    assert_eq!(times, vec![
+        (1, Some("ADC_SAMPLETIME_3CYCLES")),
+        (8, Some("ADC_SAMPLETIME_480CYCLES")),
+        (9, Some("ADC_SAMPLETIME_3CYCLES")),
+    ]);
+}
+
+/// t43
+///
+/// An `ADCx` pin with no `SH.` entry falls back to the ADC whose sequence
+/// converts its input. When two ADCs both convert it, the lowest-numbered
+/// ADC wins on every run (the lookup used to depend on hash-map order).
+#[test]
+fn t43() {
+    let ioc = "\
+ADC2.Channel-0\\#ChannelRegularConversion=ADC_CHANNEL_1
+ADC2.SamplingTime-0\\#ChannelRegularConversion=ADC_SAMPLETIME_15CYCLES
+ADC1.Channel-0\\#ChannelRegularConversion=ADC_CHANNEL_1
+ADC1.SamplingTime-0\\#ChannelRegularConversion=ADC_SAMPLETIME_3CYCLES
+PA1.Signal=ADCx_IN1
+";
+    for _ in 0..16 {
+        let set = parse_str(ioc).expect("parse should succeed");
+        assert_eq!(set.adcs.len(), 1);
+        assert_eq!(set.adcs[0].id(), "hadc1");
+        assert_eq!(set.adcs[0].sampling_time(), Some("ADC_SAMPLETIME_3CYCLES"));
+    }
+}
+
+/// t44
+///
+/// A pin CubeMX assigned to two ADCs (`ConfNb=2`) resolves to the first
+/// configuration whose ADC is enabled: with only ADC2 in `Mcu.IP*`, PA1
+/// lands on `hadc2`.
+#[test]
+fn t44() {
+    let ioc = "\
+ADC2.Channel-0\\#ChannelRegularConversion=ADC_CHANNEL_1
+ADC2.SamplingTime-0\\#ChannelRegularConversion=ADC_SAMPLETIME_15CYCLES
+Mcu.IP0=ADC2
+Mcu.IPNb=1
+PA1.Signal=ADCx_IN1
+SH.ADCx_IN1.0=ADC1_IN1,IN1
+SH.ADCx_IN1.1=ADC2_IN1,IN1
+SH.ADCx_IN1.ConfNb=2
+";
+    let set = parse_str(ioc).expect("parse should succeed");
+    assert_eq!(set.adcs.len(), 1);
+    assert_eq!(set.adcs[0].id(), "hadc2");
+    assert_eq!(set.adcs[0].channel(), 1);
+    assert_eq!(set.adcs[0].sampling_time(), Some("ADC_SAMPLETIME_15CYCLES"));
+}
+
+/// t45
+///
+/// An IWDG listed in `Mcu.IP*` with its prescaler, reload, and the RCC LSI
+/// frequency parses into `hiwdg` with those settings, and the generation log
+/// records why it was enabled and its nominal timeout. The IWDG's virtual
+/// pin entry does not become a GPIO.
+#[test]
+fn t45() {
+    let ioc = "\
+IWDG.IPParameters=Prescaler,Reload
+IWDG.Prescaler=IWDG_PRESCALER_32
+IWDG.Reload=293
+Mcu.IP0=IWDG
+Mcu.IPNb=1
+RCC.LSI_VALUE=32000
+VP_IWDG_VS_IWDG.Mode=IWDG_Activate
+VP_IWDG_VS_IWDG.Signal=IWDG_VS_IWDG
+";
+    let mut log = GenLog::new();
+    let set = parse_str_logged(ioc, &mut log).expect("parse should succeed");
+    let iwdg = set.iwdg.expect("IWDG should be detected");
+    assert_eq!(iwdg.id(), "hiwdg");
+    assert_eq!(iwdg.prescaler(), 32);
+    assert_eq!(iwdg.reload(), 293);
+    assert_eq!(iwdg.lsi_hz(), 32_000);
+    assert!(set.gpios.is_empty(), "the IWDG virtual pin is not a GPIO");
+
+    let report = log.render();
+    assert!(report.contains("**IWDG** hiwdg"), "report:\n{}", report);
+    assert!(report.contains("prescaler 32, reload 293: 294 ms"), "report:\n{}", report);
+}
+
+/// t46
+///
+/// CubeMX omits parameters left at their defaults, so an IWDG with only its
+/// `Mcu.IP*` entry gets prescaler 4, reload 4095, and a 32 kHz LSI.
+#[test]
+fn t46() {
+    let set = parse_str("Mcu.IP0=IWDG\nMcu.IPNb=1\n").expect("parse should succeed");
+    let iwdg = set.iwdg.expect("IWDG should be detected");
+    assert_eq!(iwdg.prescaler(), 4);
+    assert_eq!(iwdg.reload(), 4095);
+    assert_eq!(iwdg.lsi_hz(), 32_000);
+    assert_eq!(iwdg.nominal_timeout_ms(), 512);
+}
+
+/// t47
+///
+/// Without `IWDG` in `Mcu.IP*` there is no IWDG, even when leftover `IWDG.*`
+/// parameters remain in the file.
+#[test]
+fn t47() {
+    let set = parse_str("Mcu.IP0=RTC\nMcu.IPNb=1\nIWDG.Prescaler=IWDG_PRESCALER_32\n")
+        .expect("parse should succeed");
+    assert!(set.iwdg.is_none());
+    let set = parse_str("PA1.Signal=GPIO_Output\n").expect("parse should succeed");
+    assert!(set.iwdg.is_none());
+}
+
+/// t48
+///
+/// Parts that number their watchdogs list `IWDG1`, which maps to `hiwdg1`
+/// and reads its settings under `IWDG1.*`. `IWDG2` alone (the second core's
+/// watchdog) is not picked up.
+#[test]
+fn t48() {
+    let set = parse_str("Mcu.IP0=IWDG1\nMcu.IPNb=1\nIWDG1.Reload=999\n")
+        .expect("parse should succeed");
+    let iwdg = set.iwdg.expect("IWDG1 should be detected");
+    assert_eq!(iwdg.id(), "hiwdg1");
+    assert_eq!(iwdg.reload(), 999);
+
+    let set = parse_str("Mcu.IP0=IWDG2\nMcu.IPNb=1\n").expect("parse should succeed");
+    assert!(set.iwdg.is_none());
+}
+
+/// t49
+///
+/// Malformed or out-of-range IWDG settings abort the parse with an error
+/// naming the IWDG.
+#[test]
+fn t49() {
+    for ioc in [
+        "Mcu.IP0=IWDG\nIWDG.Prescaler=IWDG_PRESCALER_X\n",
+        "Mcu.IP0=IWDG\nIWDG.Prescaler=IWDG_PRESCALER_3\n",
+        "Mcu.IP0=IWDG\nIWDG.Reload=4096\n",
+        "Mcu.IP0=IWDG\nIWDG.Reload=abc\n",
+        "Mcu.IP0=IWDG\nRCC.LSI_VALUE=0\n",
+    ] {
+        let err = parse_str(ioc).err().unwrap_or_else(|| panic!("should fail: {}", ioc));
+        assert!(err.contains("IWDG") || err.contains("LSI"), "{}: {}", ioc, err);
+    }
+}
+
+/// t50
+///
+/// The example board project enables the IWDG with prescaler 32 and reload
+/// 293 (294 ms nominal).
+#[test]
+fn t50() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("example/rt/discovery_f4.ioc");
+    let set = parse_path(&path).expect("parse example .ioc");
+    let iwdg = set.iwdg.expect("the example enables the IWDG");
+    assert_eq!((iwdg.prescaler(), iwdg.reload()), (32, 293));
+    assert_eq!(iwdg.nominal_timeout_ms(), 294);
 }

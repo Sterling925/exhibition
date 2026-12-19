@@ -26,6 +26,9 @@ enum class SystemCmd : uint8_t {
     GetMessageFaultCounter = 0x09,
     SoftReset = 0x0A,
     ReadMemory = 0x0B,
+    CommsWatchdogEnable = 0x0C,
+    CommsWatchdogDisable = 0x0D,
+    GetResetCause = 0x0E,
 };
 
 /// @brief Command opcodes for adc.

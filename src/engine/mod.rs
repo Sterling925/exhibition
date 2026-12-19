@@ -51,6 +51,7 @@ mod tests;
 
 use std::path::{Path, PathBuf};
 
+use crate::device_definitions::iwdg::Iwdg;
 use crate::engine::main_patch::PatchReport;
 use crate::gen_log::GenLog;
 use crate::ioc_parser::{DeviceSet, ProjectLayout};
@@ -91,6 +92,10 @@ pub struct GeneratedArtifacts {
     /// On-disk project layout, so [`generate_rt`] routes sources to the
     /// directory the toolchain actually compiles. (Unused by the BC writer.)
     pub layout: ProjectLayout,
+    /// The independent watchdog, when the `.ioc` enables it. Only the RT
+    /// writer uses it: the IWDG adds nothing to the wire API, so it never
+    /// touches the sub-addresses, manifests, or fingerprint.
+    pub iwdg: Option<Iwdg>,
 }
 
 
@@ -145,6 +150,7 @@ pub fn build_artifacts_logged(
         manifest_files,
         fingerprint,
         layout: devices.layout.clone(),
+        iwdg: devices.iwdg.clone(),
     })
 }
 
@@ -184,6 +190,7 @@ pub fn generate_rt_logged(
         &art.manifest_files,
         art.fingerprint,
         &art.layout,
+        art.iwdg.as_ref(),
         log,
     )
 }

@@ -6,8 +6,9 @@
 //! The parser consumes an `.ioc` file and returns a [`DeviceSet`] populated
 //! with the [`Gpio`], [`BusSpi`], [`BusUart`], [`BusI2c`], [`BusCan`],
 //! [`BusUsb`], [`Adc`], [`Dac`], [`Pwm`], [`Qspi`], and [`Rtc`] definitions
-//! described by the project. The target MCU model is also extracted from the
-//! `ProjectManager.DeviceId` entry into a [`Core`]. The existing
+//! described by the project, plus the [`Iwdg`] configuration when the
+//! independent watchdog is enabled. The target MCU model is also extracted
+//! from the `ProjectManager.DeviceId` entry into a [`Core`]. The existing
 //! `is_valid()` methods on those types are the single source of truth for
 //! validation; this module only classifies pins, groups them into buses,
 //! and reports parse-time errors.
@@ -18,7 +19,7 @@
 //! - [`parse_str`] parses an in-memory `.ioc` document (used by tests and by
 //!   callers that already have the file contents).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use regex::Regex;
@@ -32,6 +33,7 @@ use crate::device_definitions::bus::usb::BusUsb;
 use crate::device_definitions::core::Core;
 use crate::device_definitions::dac::Dac;
 use crate::device_definitions::gpio::Gpio;
+use crate::device_definitions::iwdg::{Iwdg, DEFAULT_LSI_HZ, DEFAULT_PRESCALER, DEFAULT_RELOAD};
 use crate::device_definitions::pwm::Pwm;
 use crate::device_definitions::qspi::Qspi;
 use crate::device_definitions::rtc::Rtc;
@@ -84,6 +86,9 @@ pub struct DeviceSet {
     pub pwms: Vec<Pwm>,
     pub qspis: Vec<Qspi>,
     pub rtcs: Vec<Rtc>,
+    /// The independent watchdog, when the `.ioc` enables it. It takes no
+    /// sub-address; codegen only uses it to keep the watchdog refreshed.
+    pub iwdg: Option<Iwdg>,
     /// On-disk project layout, used by codegen to route generated sources.
     pub layout: ProjectLayout,
 }
@@ -132,7 +137,9 @@ pub fn parse_str_logged(content: &str, log: &mut GenLog) -> Result<DeviceSet, St
         .map(|m| Core::new(m.clone()));
     let layout = parse_project_layout(&entries);
     let pin_ids = discover_pins(&entries);
-    let adc_instance_map = collect_adc_instance_map(&entries);
+    let adc_sequences = collect_adc_sequences(&entries);
+    let enabled_ips = collect_enabled_ips(&entries);
+    let shared_signals = collect_shared_signals(&entries);
 
     let mut acc = Accumulators::default();
 
@@ -146,7 +153,10 @@ pub fn parse_str_logged(content: &str, log: &mut GenLog) -> Result<DeviceSet, St
             .cloned()
             .unwrap_or_else(|| pin_id.clone());
 
-        classify_pin(pin_id, signal, &label, &mut acc, &adc_instance_map, log)?;
+        let Some(signal) = resolve_signal(pin_id, signal, &shared_signals, &enabled_ips, log) else {
+            continue;
+        };
+        classify_pin(pin_id, &signal, &label, &mut acc, &adc_sequences, log)?;
     }
 
     let uart_baud = collect_uart_baud_rates(&entries)?;
@@ -164,6 +174,7 @@ pub fn parse_str_logged(content: &str, log: &mut GenLog) -> Result<DeviceSet, St
     let mut pwms = acc.pwms;
     let mut qspis: Vec<Qspi> = detect_qspi(&entries, log)?.into_iter().collect();
     let mut rtcs: Vec<Rtc> = detect_rtc(&entries, log)?.into_iter().collect();
+    let iwdg = detect_iwdg(&entries, &enabled_ips, log)?;
 
     gpios.sort_by(|a, b| a.id().cmp(b.id()));
     spi_buses.sort_by(|a, b| a.name().cmp(b.name()));
@@ -179,7 +190,7 @@ pub fn parse_str_logged(content: &str, log: &mut GenLog) -> Result<DeviceSet, St
 
     Ok(DeviceSet {
         core, gpios, spi_buses, uart_buses, i2c_buses, can_buses, usb_buses, adcs, dacs, pwms,
-        qspis, rtcs, layout,
+        qspis, rtcs, iwdg, layout,
     })
 }
 
@@ -277,6 +288,62 @@ fn detect_rtc(entries: &HashMap<String, String>, log: &mut GenLog) -> Result<Opt
     } else {
         Ok(None)
     }
+}
+
+
+/// Return an `Iwdg` if the `.ioc` file enables the independent watchdog.
+///
+/// An enabled IWDG appears in the `Mcu.IP<n>` list as `IWDG` (or `IWDG1` on
+/// parts that number their watchdogs; `IWDG2` belongs to a second core and
+/// is not ours to feed). Its settings sit under that IP name:
+///   - `<IP>.Prescaler = IWDG_PRESCALER_<n>`, default 4 when absent;
+///   - `<IP>.Reload = <n>`, default 4095 when absent;
+///   - `RCC.LSI_VALUE = <hz>`, default 32000 when absent.
+///
+/// CubeMX only writes the parameters the user changed, hence the defaults.
+/// The HAL handle is `h` + the lower-cased IP name (`hiwdg`, `hiwdg1`). A
+/// malformed value or a configuration that fails [`Iwdg::is_valid`] aborts
+/// the parse, matching the other peripheral detectors.
+fn detect_iwdg(
+    entries: &HashMap<String, String>,
+    enabled_ips: &HashSet<String>,
+    log: &mut GenLog,
+) -> Result<Option<Iwdg>, String> {
+    let Some(ip) = ["IWDG", "IWDG1"].into_iter().find(|ip| enabled_ips.contains(*ip)) else {
+        return Ok(None);
+    };
+
+    let prescaler = match entries.get(&format!("{}.Prescaler", ip)) {
+        Some(v) => v
+            .strip_prefix("IWDG_PRESCALER_")
+            .and_then(|n| n.parse::<u32>().ok())
+            .ok_or_else(|| format!("{}: unrecognized prescaler '{}'", ip, v))?,
+        None => DEFAULT_PRESCALER,
+    };
+    let reload = match entries.get(&format!("{}.Reload", ip)) {
+        Some(v) => v
+            .parse::<u32>()
+            .map_err(|_| format!("{}: reload '{}' is not a number", ip, v))?,
+        None => DEFAULT_RELOAD,
+    };
+    let lsi_hz = match entries.get("RCC.LSI_VALUE") {
+        Some(v) => v
+            .parse::<u32>()
+            .map_err(|_| format!("RCC.LSI_VALUE '{}' is not a number", v))?,
+        None => DEFAULT_LSI_HZ,
+    };
+
+    let iwdg = Iwdg::new(format!("h{}", ip.to_ascii_lowercase()), prescaler, reload, lsi_hz);
+    iwdg.is_valid().map_err(|e| format!("{}: {}", ip, e))?;
+    log.enabled_device(
+        "IWDG",
+        iwdg.id().to_string(),
+        format!(
+            "`Mcu.IP*={}` present (prescaler {}, reload {}: {} ms at the nominal {} Hz LSI)",
+            ip, prescaler, reload, iwdg.nominal_timeout_ms(), lsi_hz,
+        ),
+    );
+    Ok(Some(iwdg))
 }
 
 
@@ -410,9 +477,186 @@ fn discover_pins(entries: &HashMap<String, String>) -> Vec<(String, String)> {
 }
 
 
-/// Classify a single pin based on its `Signal` value, pushing into the
-/// appropriate accumulator. Unrecognized signals are silently ignored (but
-/// recorded in `log`).
+/// A pin's signal ready for [`classify_pin`], after any CubeMX shared-signal
+/// indirection has been resolved.
+struct PinSignal {
+    /// The signal to classify, e.g. `TIM3_CH1`.
+    name: String,
+    /// The signal as the generation report shows it: the raw `.Signal`
+    /// value, followed by its `SH.` resolution when one was applied
+    /// (`` `S_TIM3_CH1` -> `TIM3_CH1` (PWM Generation1 CH1) ``).
+    desc: String,
+}
+
+
+/// One configuration of a CubeMX shared signal, from an
+/// `SH.<shared>.<n>=<signal>[,<mode>]` entry.
+struct SharedConfig {
+    index: u32,
+    signal: String,
+    mode: Option<String>,
+}
+
+
+/// Collect the names of the enabled peripherals from the `Mcu.IP<n>` entries
+/// (`Mcu.IPNb`, the count, is excluded).
+fn collect_enabled_ips(entries: &HashMap<String, String>) -> HashSet<String> {
+    entries
+        .iter()
+        .filter(|(key, _)| {
+            key.strip_prefix("Mcu.IP")
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .map(|(_, value)| value.clone())
+        .collect()
+}
+
+
+/// Collect every CubeMX shared-signal definition, keyed by the shared name
+/// that appears on the pin, with its configurations in index order.
+///
+/// CubeMX writes an indirect name on a pin whenever the pin's function can
+/// take more than one configuration: a timer channel with a mode set
+/// (`PB4.Signal=S_TIM3_CH1`), an EXTI line (`GPXTI0`), a DAC output
+/// (`COMP_DAC1_group`), or an analog pin shared between peripherals
+/// (`SharedAnalog_PA5`). The real signal and its mode are listed separately:
+///
+/// ```text
+/// SH.S_TIM3_CH1.0=TIM3_CH1,PWM Generation1 CH1
+/// SH.S_TIM3_CH1.ConfNb=1
+/// ```
+fn collect_shared_signals(entries: &HashMap<String, String>) -> HashMap<String, Vec<SharedConfig>> {
+    let mut out: HashMap<String, Vec<SharedConfig>> = HashMap::new();
+    for (key, value) in entries {
+        let Some(caps) = shared_signal_key_regex().captures(key) else { continue };
+        let Ok(index) = caps[2].parse::<u32>() else { continue };
+        let (signal, mode) = match value.split_once(',') {
+            Some((signal, mode)) => (signal.trim().to_string(), Some(mode.trim().to_string())),
+            None => (value.trim().to_string(), None),
+        };
+        out.entry(caps[1].to_string())
+            .or_default()
+            .push(SharedConfig { index, signal, mode });
+    }
+    for configs in out.values_mut() {
+        configs.sort_by_key(|c| c.index);
+    }
+    out
+}
+
+
+/// Resolve a pin's raw `.Signal` value through the shared-signal map.
+///
+/// A signal with no `SH.` entry is classified as written. A shared signal
+/// resolves to its first usable configuration (see
+/// [`shared_config_rejection`]); when none is usable the pin is recorded as
+/// ignored, with the reason for each configuration, and `None` is returned.
+///
+/// This includes `ADCx_INn`: its `SH.` entry names the ADC that CubeMX
+/// assigned the pin to (`SH.ADCx_IN8.0=ADC1_IN8,IN8`), whether or not the
+/// channel is in that ADC's conversion sequence; the generated handler
+/// selects its own channel before each conversion. A pin assigned to several
+/// ADCs resolves to the first enabled one.
+fn resolve_signal(
+    pin_id: &str,
+    signal: &str,
+    shared: &HashMap<String, Vec<SharedConfig>>,
+    enabled_ips: &HashSet<String>,
+    log: &mut GenLog,
+) -> Option<PinSignal> {
+    let configs = match shared.get(signal) {
+        Some(configs) => configs,
+        None => return Some(PinSignal { name: signal.to_string(), desc: format!("`{}`", signal) }),
+    };
+
+    let mut rejected = Vec::with_capacity(configs.len());
+    for cfg in configs {
+        match shared_config_rejection(cfg, enabled_ips) {
+            None => {
+                // Omit a mode that only repeats the signal (`DAC_OUT1`,
+                // `IN8` for `ADC1_IN8`).
+                let mode = cfg.mode.as_deref()
+                    .filter(|m| !cfg.signal.ends_with(m))
+                    .map(|m| format!(" ({})", m))
+                    .unwrap_or_default();
+                return Some(PinSignal {
+                    name: cfg.signal.clone(),
+                    desc: format!("`{}` -> `{}`{}", signal, cfg.signal, mode),
+                });
+            }
+            Some(reason) => rejected.push(format!("`{}` {}", cfg.signal, reason)),
+        }
+    }
+    log.ignored(pin_id, format!(
+        "shared signal `{}` has no usable configuration: {}",
+        signal,
+        rejected.join("; "),
+    ));
+    None
+}
+
+
+/// Why a shared-signal configuration cannot back a device, or `None` when it
+/// can:
+///
+/// - `GPIO_Analog` is the analog pin mode behind a shared analog function,
+///   not a digital input.
+/// - A peripheral signal (anything but `GPIO_*`) needs its peripheral in the
+///   `Mcu.IP<n>` list. CubeMX lists a shared pin's possible configurations
+///   even when their peripheral is disabled, and a device generated for one
+///   would reference a HAL handle that does not exist.
+/// - A timer channel is a PWM output only in a `PWM Generation` mode; Input
+///   Capture, Output Compare and the like are not.
+fn shared_config_rejection(cfg: &SharedConfig, enabled_ips: &HashSet<String>) -> Option<String> {
+    if cfg.signal == "GPIO_Analog" {
+        return Some("is the analog pin mode of a shared analog pin, not a digital input".to_string());
+    }
+    if !cfg.signal.starts_with("GPIO_")
+        && !enabled_ips.iter().any(|ip| cfg.signal.starts_with(&format!("{}_", ip)))
+    {
+        return Some("belongs to a peripheral that is not enabled (`Mcu.IP*`)".to_string());
+    }
+    if timer_channel_regex().is_match(&cfg.signal) {
+        match cfg.mode.as_deref() {
+            Some(mode) if mode.starts_with("PWM Generation") => {}
+            Some(mode) => return Some(format!("is in timer mode `{}`, not PWM Generation", mode)),
+            None => return Some("has no timer mode set".to_string()),
+        }
+    }
+    None
+}
+
+
+/// Materialise one [`Adc`] for input `channel` of ADC `periph_num`, carrying
+/// the sampling time the `.ioc` gives that channel (see
+/// [`adc_sampling_time`]), and log it as enabled with `reason`.
+#[allow(clippy::too_many_arguments)]
+fn push_adc(
+    pin_id: &str,
+    signal: &str,
+    label: &str,
+    periph_num: u32,
+    channel: u8,
+    acc: &mut Accumulators,
+    adc_sequences: &AdcSequences,
+    log: &mut GenLog,
+    reason: String,
+) -> Result<(), String> {
+    let id = format!("hadc{}", periph_num);
+    let pin = Gpio::new(label.to_string(), pin_id.to_string(), false);
+    let adc = Adc::new(pin, channel, label.to_string(), id.clone())
+        .with_sampling_time(adc_sampling_time(adc_sequences, periph_num, channel));
+    adc.is_valid()
+        .map_err(|e| format!("{}: {}", signal, e))?;
+    acc.adcs.push(adc);
+    log.enabled_device("ADC", format!("{} channel {} on {}", pin_id, channel, id), reason);
+    Ok(())
+}
+
+
+/// Classify a single pin based on its resolved `Signal` value (see
+/// [`resolve_signal`]), pushing into the appropriate accumulator.
+/// Unrecognized signals are silently ignored (but recorded in `log`).
 ///
 /// GPIO, ADC, DAC and PWM pins each materialise one device here and are logged
 /// as enabled immediately; SPI/UART/I2C/CAN/USB pins only accumulate, so their
@@ -420,17 +664,20 @@ fn discover_pins(entries: &HashMap<String, String>) -> Vec<(String, String)> {
 /// function once the whole bus is known.
 fn classify_pin(
     pin_id: &str,
-    signal: &str,
+    pin_signal: &PinSignal,
     label: &str,
     acc: &mut Accumulators,
-    adc_instance_map: &HashMap<u8, u32>,
+    adc_sequences: &AdcSequences,
     log: &mut GenLog,
 ) -> Result<(), String> {
+    let signal = pin_signal.name.as_str();
+    let desc = pin_signal.desc.as_str();
+
     // Plain GPIO output.
     if signal == "GPIO_Output" {
         acc.gpios.push(Gpio::new(label.to_string(), pin_id.to_string(), true));
         log.enabled_device("GPIO", format!("{} (output)", pin_id),
-                           format!("signal `{}`, label `{}`", signal, label));
+                           format!("signal {}, label `{}`", desc, label));
         return Ok(());
     }
 
@@ -442,7 +689,7 @@ fn classify_pin(
     {
         acc.gpios.push(Gpio::new(label.to_string(), pin_id.to_string(), false));
         log.enabled_device("GPIO", format!("{} (input)", pin_id),
-                           format!("signal `{}`, label `{}`", signal, label));
+                           format!("signal {}, label `{}`", desc, label));
         return Ok(());
     }
 
@@ -541,60 +788,45 @@ fn classify_pin(
         let channel: u8 = caps[2].parse().map_err(|_| {
             format!("ADC channel number out of range in '{}'", signal)
         })?;
-        let id = format!("hadc{}", periph_num);
-        let pin = Gpio::new(label.to_string(), pin_id.to_string(), false);
-        let adc = Adc::new(pin, channel, label.to_string(), id.clone());
-        adc.is_valid()
-            .map_err(|e| format!("{}: {}", signal, e))?;
-        acc.adcs.push(adc);
-        log.enabled_device("ADC", format!("{} channel {} on {}", pin_id, channel, id),
-                           format!("signal `{}`", signal));
-        return Ok(());
+        return push_adc(pin_id, signal, label, periph_num, channel, acc, adc_sequences, log,
+                        format!("signal {}", desc));
     }
 
-    // ADCx_INn: CubeMX placeholder used on devices where multiple ADC
-    // peripherals share channel inputs.  Resolve the instance by
-    // cross-referencing the ADC peripheral configuration entries.
+    // ADCx_INn without an `SH.` entry (real CubeMX files always have one;
+    // see [`resolve_signal`]): fall back to the ADC whose conversion
+    // sequence converts this input.
     if let Some(caps) = adcx_signal_regex().captures(signal) {
         let channel: u8 = caps[1].parse().map_err(|_| {
             format!("ADC channel number out of range in '{}'", signal)
         })?;
-        if let Some(&periph_num) = adc_instance_map.get(&channel) {
-            let id = format!("hadc{}", periph_num);
-            let pin = Gpio::new(label.to_string(), pin_id.to_string(), false);
-            let adc = Adc::new(pin, channel, label.to_string(), id.clone());
-            adc.is_valid()
-                .map_err(|e| format!("{}: {}", signal, e))?;
-            acc.adcs.push(adc);
-            log.enabled_device("ADC", format!("{} channel {} on {}", pin_id, channel, id),
-                               format!("signal `{}` resolved to {} via ADC config", signal, id));
+        if let Some(periph_num) = adc_instance_for_channel(adc_sequences, channel) {
+            let reason = format!("signal {} resolved to hadc{} via ADC config", desc, periph_num);
+            push_adc(pin_id, signal, label, periph_num, channel, acc, adc_sequences, log, reason)?;
         } else {
             log.ignored(pin_id, format!(
-                "signal `{}` matched ADCx_INn but no ADC instance owns channel {}",
-                signal, channel,
+                "signal {} matched ADCx_INn but no ADC instance owns channel {}",
+                desc, channel,
             ));
         }
         return Ok(());
     }
 
-    // DAC channel: one channel = one Dac instance. Peripheral number is
-    // optional in the signal (`DAC_OUT1` vs `DAC1_OUT1`); default to 1.
+    // DAC channel: one channel = one Dac instance. CubeMX names the HAL
+    // handle after the peripheral instance, so the handle follows the
+    // signal: `DAC1_OUTn` belongs to `hdac1`, while parts with a single
+    // un-numbered `DAC` (e.g. STM32F4) write `DAC_OUTn` and declare `hdac`.
     if let Some(caps) = dac_signal_regex().captures(signal) {
-        let periph_num: u32 = caps
-            .get(1)
-            .map(|m| m.as_str().parse().unwrap_or(1))
-            .unwrap_or(1);
         let channel: u8 = caps[2].parse().map_err(|_| {
             format!("DAC channel number out of range in '{}'", signal)
         })?;
-        let id = format!("hdac{}", periph_num);
+        let id = format!("hdac{}", caps.get(1).map_or("", |m| m.as_str()));
         let pin = Gpio::new(label.to_string(), pin_id.to_string(), true);
         let dac = Dac::new(pin, channel, label.to_string(), id.clone());
         dac.is_valid()
             .map_err(|e| format!("{}: {}", signal, e))?;
         acc.dacs.push(dac);
         log.enabled_device("DAC", format!("{} channel {} on {}", pin_id, channel, id),
-                           format!("signal `{}`", signal));
+                           format!("signal {}", desc));
         return Ok(());
     }
 
@@ -614,7 +846,7 @@ fn classify_pin(
             .map_err(|e| format!("{}: {}", signal, e))?;
         acc.pwms.push(pwm);
         log.enabled_device("PWM", format!("{} channel {} on {}", pin_id, channel, id),
-                           format!("signal `{}`", signal));
+                           format!("signal {}", desc));
         return Ok(());
     }
 
@@ -623,7 +855,7 @@ fn classify_pin(
     // explained; suppress obvious infrastructure signals (clocks, debug,
     // power) to keep the report readable.
     if !is_infrastructure_signal(signal) {
-        log.ignored(pin_id, format!("unrecognized signal `{}`", signal));
+        log.ignored(pin_id, format!("unrecognized signal {}", desc));
     }
     Ok(())
 }
@@ -888,7 +1120,7 @@ fn adcx_signal_regex() -> &'static Regex {
 
 fn adc_channel_config_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^ADC(\d+)\.Channel-\d+\\#ChannelRegularConversion$").unwrap())
+    RE.get_or_init(|| Regex::new(r"^ADC(\d+)\.Channel-(\d+)\\#ChannelRegularConversion$").unwrap())
 }
 
 fn adc_channel_value_regex() -> &'static Regex {
@@ -896,30 +1128,65 @@ fn adc_channel_value_regex() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"^ADC_CHANNEL_(\d+)$").unwrap())
 }
 
-/// Build a map from ADC input number to ADC peripheral instance number by
-/// scanning entries of the form:
-///   key:   `ADC1.Channel-0\#ChannelRegularConversion`
-///   value: `ADC_CHANNEL_1`
-///
-/// `ADC_CHANNEL_N` corresponds directly to input `INn`, so the resulting map
-/// lets `classify_pin` resolve `ADCx_INn` signals to the correct instance.
-fn collect_adc_instance_map(entries: &HashMap<String, String>) -> HashMap<u8, u32> {
-    let mut map = HashMap::new();
+/// One entry of an ADC's regular conversion sequence, from
+/// `ADC<n>.Channel-<k>\#ChannelRegularConversion=ADC_CHANNEL_<c>` and the
+/// `ADC<n>.SamplingTime-<k>\#ChannelRegularConversion` entry with the same
+/// index `<k>`.
+struct AdcSeqEntry {
+    index: u32,
+    /// Input number, or `None` for an internal channel
+    /// (`ADC_CHANNEL_VREFINT`, `ADC_CHANNEL_TEMPSENSOR`, ...).
+    channel: Option<u8>,
+    sampling_time: Option<String>,
+}
+
+/// Regular conversion sequences keyed by ADC peripheral number, each in
+/// index order.
+type AdcSequences = HashMap<u32, Vec<AdcSeqEntry>>;
+
+/// Collect every ADC's regular conversion sequence from the `.ioc`.
+fn collect_adc_sequences(entries: &HashMap<String, String>) -> AdcSequences {
+    let mut seqs: AdcSequences = HashMap::new();
     for (key, value) in entries {
-        if let Some(key_caps) = adc_channel_config_regex().captures(key)
-            && let Some(val_caps) = adc_channel_value_regex().captures(value) {
-                let periph_num: u32 = match key_caps[1].parse() {
-                    Ok(n) => n,
-                    Err(_) => continue,
-                };
-                let channel: u8 = match val_caps[1].parse() {
-                    Ok(n) => n,
-                    Err(_) => continue,
-                };
-                map.insert(channel, periph_num);
-            }
+        let Some(caps) = adc_channel_config_regex().captures(key) else { continue };
+        let (Ok(periph), Ok(index)) = (caps[1].parse::<u32>(), caps[2].parse::<u32>()) else {
+            continue;
+        };
+        let channel = adc_channel_value_regex()
+            .captures(value)
+            .and_then(|c| c[1].parse().ok());
+        let sampling_time = entries
+            .get(&format!("ADC{}.SamplingTime-{}\\#ChannelRegularConversion", periph, index))
+            .cloned();
+        seqs.entry(periph).or_default().push(AdcSeqEntry { index, channel, sampling_time });
     }
-    map
+    for seq in seqs.values_mut() {
+        seq.sort_by_key(|e| e.index);
+    }
+    seqs
+}
+
+/// The ADC whose conversion sequence converts input `channel`, for an
+/// `ADCx_INn` pin without an `SH.` entry. The lowest-numbered ADC wins when
+/// several convert the input, so the result does not depend on map order.
+fn adc_instance_for_channel(seqs: &AdcSequences, channel: u8) -> Option<u32> {
+    seqs.iter()
+        .filter(|(_, seq)| seq.iter().any(|e| e.channel == Some(channel)))
+        .map(|(&periph, _)| periph)
+        .min()
+}
+
+/// Sampling time for input `channel` on ADC `periph`: the time of the
+/// channel's own sequence entry when it has one, else the time of the ADC's
+/// first entry. A channel CubeMX assigned to the ADC but left out of the
+/// sequence has no time of its own, and the first entry's is a valid
+/// constant for this part. `None` when the ADC has no sequence in the `.ioc`.
+fn adc_sampling_time(seqs: &AdcSequences, periph: u32, channel: u8) -> Option<String> {
+    let seq = seqs.get(&periph)?;
+    seq.iter()
+        .find(|e| e.channel == Some(channel))
+        .and_then(|e| e.sampling_time.clone())
+        .or_else(|| seq.first().and_then(|e| e.sampling_time.clone()))
 }
 
 fn dac_signal_regex() -> &'static Regex {
@@ -931,4 +1198,17 @@ fn pwm_signal_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     // Note: `_CH<n>` only; `_CH<n>N` complementary outputs are NOT matched.
     RE.get_or_init(|| Regex::new(r"^TIM(\d+)_CH(\d+)$").unwrap())
+}
+
+/// Any timer channel output, complementary (`_CH<n>N`) included: used to
+/// require a PWM mode on a shared timer signal before it is classified.
+fn timer_channel_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^TIM\d+_CH\d+N?$").unwrap())
+}
+
+/// `SH.<shared>.<n>` shared-signal configuration keys (not `.ConfNb`).
+fn shared_signal_key_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^SH\.([^.]+)\.(\d+)$").unwrap())
 }

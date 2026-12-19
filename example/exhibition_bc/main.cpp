@@ -25,16 +25,19 @@
 
 /* USER CODE BEGIN Includes */
 
+#include <cstring>
+
+#include "user/adc_test.h"
 #include "user/leds.h"
+#include "user/pwm_test.h"
 #include "user/mems.h"
 #include "user/rtc.h"
 #include "user/systick_sync.h"
+#include "user/wdog_test.h"
+#include "user/iwdg_test.h"
 
 /* USER CODE END Includes */
 
-// NOTE: the .ioc file did not specify a baud rate for the chosen UART.
-//       The value below is a best-guess default — pass the actual
-//       baud as argv[2] if this does not match the firmware.
 static constexpr uint32_t kDefaultBaud = 115200u;
 
 /* USER CODE BEGIN Decls */
@@ -47,8 +50,7 @@ int main(int argc, char** argv)
         std::fprintf(stderr,
             "Usage: %s <serial-device> [<baud>]\n"
             "  Linux/macOS: %s /dev/ttyUSB0 115200\n"
-            "  Windows:     %s COM7 115200\n"
-            "  (NOTE: baud above is a fallback; .ioc did not specify one)\n",
+            "  Windows:     %s COM7 115200\n",
             argv[0], argv[0], argv[0]);
         return 1;
     }
@@ -76,10 +78,7 @@ int main(int argc, char** argv)
     RtClient client(transport, clock, logger);
 
     /* USER CODE BEGIN Init */
-    // Reset to get systick closer to local zero point.
-    client.soft_reset();
-    // Wait for RT to reboot
-    delay(1000);
+
     /* USER CODE END Init */
 
     const Status fps = client.verify_fingerprint();
@@ -101,6 +100,19 @@ int main(int argc, char** argv)
         std::printf("RT reports %u registered devices.\n", count);
     }
 
+    // Why the RT last reset: the most specific cause, then every flag set.
+    uint32_t reset_cause = 0u;
+    if (client.get_reset_cause(reset_cause) == Status::Ok) {
+        std::printf("Last RT reset: %s (flags:",
+                    ResetCause::name(ResetCause::primary(reset_cause)));
+        for (uint32_t bit = 1u; (bit & ResetCause::kAll) != 0u; bit <<= 1) {
+            if ((reset_cause & bit) != 0u) {
+                std::printf(" %s", ResetCause::name(bit));
+            }
+        }
+        std::printf("%s)\n", (reset_cause == 0u) ? " none" : "");
+    }
+
     // PTP-style time sync: run the exchange a few times to let the RT's
     // offset filter settle. The offset is the RT systick relative to this
     // host's clock; add it to an RT timestamp to express it here.
@@ -112,15 +124,37 @@ int main(int argc, char** argv)
         }
         delay(50);
     }
+    // The SysTick reload is not shown here: reload_ticks() stays 0 until
+    // the first client.sync_adjust(), which also steps the RT's reload,
+    // so when to call it is left to the user sequence.
     if (client.has_sync()) {
-        std::printf("Time sync: offset = %.3f, path delay = %.3f (units 1e-%u s), "
-                    "systick reload = %u\n",
+        std::printf("Time sync: offset = %.3f, path delay = %.3f (units 1e-%u s)\n",
                     client.clock_offset_units(), client.path_delay_units(),
-                    static_cast<unsigned>(client.sync_units()),
-                    static_cast<unsigned>(client.reload_ticks()));
+                    static_cast<unsigned>(client.sync_units()));
     }
 
     /* USER CODE BEGIN Sequence */
+    // PWM check: `exhibition_bc <dev> <baud> pwm` sweeps TIM3 CH1 (PB4),
+    // measured through a jumper from PB4 to PD10, then exits.
+    if (argc >= 4 && std::strcmp(argv[3], "pwm") == 0) {
+        return (pwm_test_run(client, 1000) == Status::Ok) ? 0 : 4;
+    }
+    // ADC check: `exhibition_bc <dev> <baud> adc` needs jumpers PD12 -> PB0
+    // and PD13 -> PB1, then exits.
+    if (argc >= 4 && std::strcmp(argv[3], "adc") == 0) {
+        return (adc_test_run(client, 50) == Status::Ok) ? 0 : 4;
+    }
+    // Comms watchdog check: `exhibition_bc <dev> <baud> wdog` uses the PB4 -> PD10
+    // jumper; the RT resets during the test and the port is reopened.
+    if (argc >= 4 && std::strcmp(argv[3], "wdog") == 0) {
+        return (wdog_test_run(client, serial, dev, baud) == Status::Ok) ? 0 : 4;
+    }
+    // IWDG check: `exhibition_bc <dev> <baud> iwdg` hangs the RT on purpose and
+    // requires the independent watchdog to bring it back.
+    if (argc >= 4 && std::strcmp(argv[3], "iwdg") == 0) {
+        return (iwdg_test_run(client, serial, dev, baud) == Status::Ok) ? 0 : 4;
+    }
+
     MemsConfig mems_cfg;
     if( mems_identify(client, mems_cfg)  != Status::Ok) 
     {

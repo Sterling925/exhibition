@@ -6,7 +6,8 @@ description: MyAdc
 type: adc
 service_hash: 0x051B7A24
 hal_handle: &hadc1
-channel: 1
+channel: ADC_CHANNEL_1
+sampling_time: ADC_SAMPLETIME_3CYCLES
 pin_id: PA1
 commands:
   - opcode: 0x00

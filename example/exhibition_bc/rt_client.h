@@ -20,6 +20,8 @@
 #include "communication/i_frame_transport.h"
 #include "communication/scheduler.h"
 #include "communication/sync.h"
+#include "communication/comms_watchdog.h"
+#include "common/reset_cause.h"
 
 class Logger; // host/logger.h
 
@@ -116,6 +118,21 @@ class CanClient {
     SubAddress     m_sa;
 };
 
+class DacClient {
+    public:
+
+    DacClient(BusController& bc, IClock& clock, Logger& log, SubAddress sub_address);
+
+    Status set_counts(uint16_t counts);
+
+    private:
+
+    BusController& m_bc;
+    IClock&        m_clock;
+    Logger&        m_log;
+    SubAddress     m_sa;
+};
+
 class GpioInputClient {
     public:
 
@@ -149,13 +166,12 @@ class GpioOutputClient {
     uint8_t        m_pin_idx;
 };
 
-class I2cClient {
+class PwmClient {
     public:
 
-    I2cClient(BusController& bc, IClock& clock, Logger& log, SubAddress sub_address);
+    PwmClient(BusController& bc, IClock& clock, Logger& log, SubAddress sub_address);
 
-    Status write_reg(uint8_t addr7, uint8_t reg, uint8_t const* data, uint8_t len);
-    Status read_reg(uint8_t addr7, uint8_t reg, uint8_t len, uint8_t* data_out);
+    Status set_duty(uint16_t duty_hundredths);
 
     private:
 
@@ -185,6 +201,22 @@ class SpiClient {
     public:
 
     SpiClient(BusController& bc, IClock& clock, Logger& log, SubAddress sub_address);
+
+    Status tx(uint8_t const* data, uint16_t len);
+    Status rx(uint16_t len, uint8_t* data_out);
+
+    private:
+
+    BusController& m_bc;
+    IClock&        m_clock;
+    Logger&        m_log;
+    SubAddress     m_sa;
+};
+
+class UartClient {
+    public:
+
+    UartClient(BusController& bc, IClock& clock, Logger& log, SubAddress sub_address);
 
     Status tx(uint8_t const* data, uint16_t len);
     Status rx(uint16_t len, uint8_t* data_out);
@@ -269,9 +301,32 @@ class RtClient {
     ///        that failed due to a timeout or a CRC / malformed-frame error.
     Status get_message_fault_counter(uint32_t& count_out);
 
+    /// @brief System handler: read why the RT last reset, as ResetCause bits
+    ///        (common/reset_cause.h). The RT records it once at boot and
+    ///        clears the chip's reset flags, so it describes only the most
+    ///        recent reset. Several bits are usually set; use
+    ///        ResetCause::primary() for the most specific one and
+    ///        ResetCause::name() to print it.
+    Status get_reset_cause(uint32_t& cause_out);
+
     /// @brief System handler: trigger a soft reset of the RT.
     ///        The RT sends a write-ack then resets via HAL_NVIC_SystemReset.
     Status soft_reset();
+
+    /// @brief System handler: arm (or re-arm) the RT's communication watchdog.
+    /// @details From then on this client must send some command -- any one,
+    ///          e.g. get_sys_tick() -- at least once every
+    ///          @p milliseconds_limit, or the RT resets itself
+    ///          (HAL_NVIC_SystemReset), returning its peripherals to their
+    ///          power-on defaults. Over USB CDC the RT then re-enumerates, so
+    ///          the serial port must be reopened. A limit outside
+    ///          CommsWatchdog::kMinLimitMs..kMaxLimitMs (100 ms .. ~24.8 days)
+    ///          is rejected locally with Status::HandlerError (and by the RT).
+    Status comms_watchdog_enable(uint32_t milliseconds_limit);
+
+    /// @brief System handler: disarm the RT's communication watchdog, ending
+    ///        the requirement to keep sending. Safe when already disarmed.
+    Status comms_watchdog_disable();
 
     /// @brief System handler: read @p len bytes of RT memory starting at
     ///        @p address into @p data_out. @p len must not exceed the RT's
@@ -321,7 +376,8 @@ class RtClient {
     double path_delay_units() const { return m_path_delay; }
 
     /// @brief SysTick reload (full tick count) the RT last programmed to
-    ///        discipline its tick rate onto the BC. 0 until has_sync().
+    ///        discipline its tick rate onto the BC. 0 until the first
+    ///        successful sync_adjust(); sync_once() does not read it.
     uint32_t reload_ticks() const { return m_reload_ticks; }
 
     /// @brief Time-unit code the sync estimates are expressed in
@@ -346,47 +402,115 @@ class RtClient {
     ///        side). Does not send any bus transaction.
     uint32_t bc_fault_count() const { return m_bc.fault_count(); }
 
+    /// @brief Raw, blocking transaction with any sub-address, for handlers
+    ///        outside the generated API (e.g. ones registered on the RT
+    ///        from rt_user_init()).
+    /// @details Sends @p cmd (opcode first), zero-padded up to the next valid
+    ///          payload size, and blocks until the RT answers, like the
+    ///          generated methods. The command is a read when @p resp_cap
+    ///          is non-zero. The RT's handler sees the padded length, so a
+    ///          variable-length command should carry its own length field.
+    /// @param sub_address Target sub-address.
+    /// @param cmd Command payload bytes, opcode first. May be null only
+    ///        when @p cmd_len is 0.
+    /// @param cmd_len Command length in bytes, 0..kMaxPayloadBytes.
+    /// @param resp Response buffer. May be null only when @p resp_cap is 0.
+    /// @param resp_cap Largest response expected, 0..kMaxPayloadBytes;
+    ///        0 for a write.
+    /// @param resp_len_out Optional; receives the number of bytes copied
+    ///        into @p resp (the wire payload length, capped at @p resp_cap;
+    ///        wire payloads are zero-padded to a valid size).
+    /// @param log_success When false, only failures are logged. Use it for
+    ///        high-rate polling so the log doesn't grow with every call.
+    /// @return Status::Ok on success; ::HandlerError for a null buffer with
+    ///         a non-zero length; ::PayloadTooLarge for a length over
+    ///         kMaxPayloadBytes; otherwise the transaction's status.
+    Status transact(uint8_t sub_address,
+                    uint8_t const* cmd, uint32_t cmd_len,
+                    uint8_t* resp, uint32_t resp_cap,
+                    uint32_t* resp_len_out = nullptr,
+                    bool log_success = true);
+
     /// @brief Sub-address 2 (MyAdc).
     AdcClient adc_hadc1_ch1;
 
-    /// @brief Sub-address 3 (CAN1).
+    /// @brief Sub-address 3 (PC1).
+    AdcClient adc_hadc1_ch11;
+
+    /// @brief Sub-address 4 (PB0).
+    AdcClient adc_hadc1_ch8;
+
+    /// @brief Sub-address 5 (PB1).
+    AdcClient adc_hadc1_ch9;
+
+    /// @brief Sub-address 6 (PC4).
+    AdcClient adc_hadc2_ch14;
+
+    /// @brief Sub-address 7 (PC5).
+    AdcClient adc_hadc2_ch15;
+
+    /// @brief Sub-address 8 (CAN1).
     CanClient can_hcan1;
 
-    /// @brief Sub-address 4 (BOOT1).
+    /// @brief Sub-address 9 (PA4).
+    DacClient dac_hdac_ch1;
+
+    /// @brief Sub-address 10 (B1 [Blue PushButton]).
+    GpioInputClient gpio_PA0;
+
+    /// @brief Sub-address 11 (BOOT1).
     GpioInputClient gpio_PB2;
 
-    /// @brief Sub-address 5 (OTG_FS_OverCurrent).
+    /// @brief Sub-address 11 (PB14).
+    GpioInputClient gpio_PB14;
+
+    /// @brief Sub-address 12 (OTG_FS_OverCurrent).
     GpioInputClient gpio_PD5;
 
-    /// @brief Sub-address 6 (OTG_FS_PowerSwitchOn).
+    /// @brief Sub-address 12 (PD10).
+    GpioInputClient gpio_PD10;
+
+    /// @brief Sub-address 12 (PD11).
+    GpioInputClient gpio_PD11;
+
+    /// @brief Sub-address 13 (MEMS_INT2 [LIS302DL_INT2]).
+    GpioInputClient gpio_PE1;
+
+    /// @brief Sub-address 14 (OTG_FS_PowerSwitchOn).
     GpioOutputClient gpio_PC0;
 
-    /// @brief Sub-address 7 (Audio_RST [CS43L22_RESET]).
+    /// @brief Sub-address 15 (Audio_RST [CS43L22_RESET]).
     GpioOutputClient gpio_PD4;
 
-    /// @brief Sub-address 7 (LD4 [Green Led]).
+    /// @brief Sub-address 15 (LD4 [Green Led]).
     GpioOutputClient gpio_PD12;
 
-    /// @brief Sub-address 7 (LD3 [Orange Led]).
+    /// @brief Sub-address 15 (LD3 [Orange Led]).
     GpioOutputClient gpio_PD13;
 
-    /// @brief Sub-address 7 (LD5 [Red Led]).
+    /// @brief Sub-address 15 (LD5 [Red Led]).
     GpioOutputClient gpio_PD14;
 
-    /// @brief Sub-address 7 (LD6 [Blue Led]).
+    /// @brief Sub-address 15 (LD6 [Blue Led]).
     GpioOutputClient gpio_PD15;
 
-    /// @brief Sub-address 8 (CS_I2C/SPI [LIS302DL_CS_I2C/SPI]).
+    /// @brief Sub-address 16 (CS_I2C/SPI [LIS302DL_CS_I2C/SPI]).
     GpioOutputClient gpio_PE3;
 
-    /// @brief Sub-address 9 (I2C1).
-    I2cClient i2c_hi2c1;
+    /// @brief Sub-address 17 (PB4).
+    PwmClient pwm_htim3_ch1;
 
-    /// @brief Sub-address 10 (RTC).
+    /// @brief Sub-address 18 (PB5).
+    PwmClient pwm_htim3_ch2;
+
+    /// @brief Sub-address 19 (RTC).
     RtcClient rtc;
 
-    /// @brief Sub-address 11 (SPI1).
+    /// @brief Sub-address 20 (SPI1).
     SpiClient spi_hspi1;
+
+    /// @brief Sub-address 21 (USART2).
+    UartClient uart_huart2;
 
 };
 

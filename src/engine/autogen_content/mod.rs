@@ -40,6 +40,8 @@ pub const STATIC_FILES: &[StaticFile] = &[
         contents: include_str!("cpp/common/helper_functions.h") },
     StaticFile { rel_path: "common/helper_functions.cpp",
         contents: include_str!("cpp/common/helper_functions.cpp") },
+    StaticFile { rel_path: "common/reset_cause.h",
+        contents: include_str!("cpp/common/reset_cause.h") },
 
     // communication/
     StaticFile { rel_path: "communication/i_clock.h",
@@ -52,6 +54,8 @@ pub const STATIC_FILES: &[StaticFile] = &[
         contents: include_str!("cpp/communication/i_bus_fault_observer.h") },
     StaticFile { rel_path: "communication/fault_counter.h",
         contents: include_str!("cpp/communication/fault_counter.h") },
+    StaticFile { rel_path: "communication/comms_watchdog.h",
+        contents: include_str!("cpp/communication/comms_watchdog.h") },
     StaticFile { rel_path: "communication/message_header.h",
         contents: include_str!("cpp/communication/message_header.h") },
     StaticFile { rel_path: "communication/message_header.cpp",
@@ -72,6 +76,9 @@ pub const STATIC_FILES: &[StaticFile] = &[
         contents: include_str!("cpp/communication/clock_filter.h") },
     StaticFile { rel_path: "communication/protocol_t1.md",
         contents: include_str!("../../../docs/protocol_t1.md") },
+    // T2 is the protocol the generated code speaks; it links back to T1.
+    StaticFile { rel_path: "communication/protocol_t2.md",
+        contents: include_str!("../../../docs/protocol_t2.md") },
 
     // system/
     StaticFile { rel_path: "system/system_handler.h",
@@ -212,6 +219,8 @@ pub const BC_STATIC_FILES: &[StaticFile] = &[
         contents: include_str!("cpp/common/helper_functions.h") },
     StaticFile { rel_path: "common/helper_functions.cpp",
         contents: include_str!("cpp/common/helper_functions.cpp") },
+    StaticFile { rel_path: "common/reset_cause.h",
+        contents: include_str!("cpp/common/reset_cause.h") },
 
     // communication/  (shared bytes with RT)
     StaticFile { rel_path: "communication/i_clock.h",
@@ -224,6 +233,8 @@ pub const BC_STATIC_FILES: &[StaticFile] = &[
         contents: include_str!("cpp/communication/i_bus_fault_observer.h") },
     StaticFile { rel_path: "communication/fault_counter.h",
         contents: include_str!("cpp/communication/fault_counter.h") },
+    StaticFile { rel_path: "communication/comms_watchdog.h",
+        contents: include_str!("cpp/communication/comms_watchdog.h") },
     StaticFile { rel_path: "communication/message_header.h",
         contents: include_str!("cpp/communication/message_header.h") },
     StaticFile { rel_path: "communication/message_header.cpp",

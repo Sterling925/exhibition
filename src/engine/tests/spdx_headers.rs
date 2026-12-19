@@ -5,8 +5,9 @@
 //! license banner.
 //!
 //! Only project-owned source is checked. Third-party / vendor code (STM32 HAL,
-//! CMSIS, ST USB middleware) and STM32CubeIDE-generated `Core/` files carry
-//! their own upstream licenses and are intentionally excluded. Rather than
+//! CMSIS, ST USB middleware), STM32CubeIDE-generated `Core/` files, and CMake
+//! build output carry their own upstream licenses and are intentionally
+//! excluded. Rather than
 //! maintain a vendor denylist, this test uses an allowlist of owned roots — see
 //! [`OWNED_ROOTS`].
 
@@ -37,8 +38,15 @@ const OWNED_ROOTS: &[(&str, &[&str])] = &[
 /// licenses and are skipped.
 const VENDORED_DIRS: &[&str] = &["thirdparty"];
 
+/// Directory names that hold build output under an owned root. The CMake presets
+/// put their `binaryDir` at `build/<preset>` (git-ignored), and CMake writes its
+/// own sources there, e.g. `CMakeFiles/<ver>/CompilerIdCXX/CMakeCXXCompilerId.cpp`
+/// generated from CMake's `Modules/CMakeCXXCompilerId.cpp.in` (BSD-3-Clause,
+/// Kitware). This is not project-owned code and must not carry our banner.
+const BUILD_OUTPUT_DIRS: &[&str] = &["build"];
+
 /// Recursively collect files under `dir` whose extension is in `exts`, skipping
-/// any [`VENDORED_DIRS`] subtree.
+/// any [`VENDORED_DIRS`] or [`BUILD_OUTPUT_DIRS`] subtree.
 fn collect(dir: &Path, exts: &[&str], out: &mut Vec<PathBuf>) {
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
@@ -50,7 +58,7 @@ fn collect(dir: &Path, exts: &[&str], out: &mut Vec<PathBuf>) {
         let path = entry.path();
         if path.is_dir() {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if VENDORED_DIRS.contains(&name) {
+            if VENDORED_DIRS.contains(&name) || BUILD_OUTPUT_DIRS.contains(&name) {
                 continue;
             }
             collect(&path, exts, out);

@@ -17,7 +17,13 @@
 ///   - 0x01 SET_DUTY : payload is uint16 (little-endian) duty in hundredths
 ///                     of a percent (0..10000). The handler converts the
 ///                     value into compare-register counts using the timer's
-///                     current period, then starts the PWM channel.
+///                     current period and starts the PWM channel if it is
+///                     not already running; it may be sent any number of
+///                     times. Assumes PWM mode 1, up-counting, as CubeMX
+///                     configures by default. 100% holds the output active
+///                     for the whole period, except when ARR is the
+///                     counter's maximum (e.g. 65535 on a 16-bit timer):
+///                     then it is one count short of the period.
 class PwmHandler : public ISubAddressHandler {
     public:
 

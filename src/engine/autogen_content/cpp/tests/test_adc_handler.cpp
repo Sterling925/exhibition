@@ -22,17 +22,30 @@
 // HAL stub definitions (declared extern in main.h)
 ///////////////////////////////////////////////////////////////////////////////
 
-HAL_StatusTypeDef g_hal_adc_start_result = HAL_OK;
-HAL_StatusTypeDef g_hal_adc_poll_result  = HAL_OK;
-uint32_t          g_hal_adc_value        = 0u;
+HAL_StatusTypeDef      g_hal_adc_start_result          = HAL_OK;
+HAL_StatusTypeDef      g_hal_adc_poll_result           = HAL_OK;
+uint32_t               g_hal_adc_value                 = 0u;
+HAL_StatusTypeDef      g_hal_adc_config_result         = HAL_OK;
+ADC_ChannelConfTypeDef g_hal_adc_last_config           = {};
+uint32_t               g_hal_adc_config_calls          = 0u;
+uint32_t               g_hal_adc_start_calls           = 0u;
+uint32_t               g_hal_adc_config_calls_at_start = 0u;
 
 /// Reset all stubs to a clean pass-through state.
 static void reset_hal_stubs()
 {
-    g_hal_adc_start_result = HAL_OK;
-    g_hal_adc_poll_result  = HAL_OK;
-    g_hal_adc_value        = 0u;
+    g_hal_adc_start_result          = HAL_OK;
+    g_hal_adc_poll_result           = HAL_OK;
+    g_hal_adc_value                 = 0u;
+    g_hal_adc_config_result         = HAL_OK;
+    g_hal_adc_last_config           = {};
+    g_hal_adc_config_calls          = 0u;
+    g_hal_adc_start_calls           = 0u;
+    g_hal_adc_config_calls_at_start = 0u;
 }
+
+/// Sampling time passed to every handler under test (arbitrary, recognizable).
+static constexpr uint32_t kSamplingTime = 7u;
 
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -92,7 +105,7 @@ TEST_CASE("t1 AdcHandler SAMPLE happy path returns counts and timestamp", "[adc_
     clock.m_now_bc_ms = 0xDEADBEEFu;
 
     ADC_HandleTypeDef hadc{};
-    AdcHandler handler(&hadc, 3u, clock);
+    AdcHandler handler(&hadc, 3u, kSamplingTime, clock);
 
     const uint8_t opcode = static_cast<uint8_t>(AdcCmd::Sample);
     MessageHeader hdr = make_header(PayloadSizes::size_2);
@@ -129,7 +142,7 @@ TEST_CASE("t2 AdcHandler SAMPLE rejects undersized response buffer", "[adc_handl
 
     FakeClock clock;
     ADC_HandleTypeDef hadc{};
-    AdcHandler handler(&hadc, 0u, clock);
+    AdcHandler handler(&hadc, 0u, kSamplingTime, clock);
 
     const uint8_t opcode = static_cast<uint8_t>(AdcCmd::Sample);
     MessageHeader hdr = make_header(PayloadSizes::size_2);
@@ -154,7 +167,7 @@ TEST_CASE("t3 AdcHandler rejects empty command payload", "[adc_handler]")
 
     FakeClock clock;
     ADC_HandleTypeDef hadc{};
-    AdcHandler handler(&hadc, 0u, clock);
+    AdcHandler handler(&hadc, 0u, kSamplingTime, clock);
 
     // Header announces zero payload bytes — the handler must reject it.
     MessageHeader hdr = make_header(PayloadSizes::size_0);
@@ -180,7 +193,7 @@ TEST_CASE("t4 AdcHandler echoes unknown opcode in response byte 0", "[adc_handle
 
     FakeClock clock;
     ADC_HandleTypeDef hadc{};
-    AdcHandler handler(&hadc, 0u, clock);
+    AdcHandler handler(&hadc, 0u, kSamplingTime, clock);
 
     const uint8_t bad_opcode = 0xFFu;
     MessageHeader hdr = make_header(PayloadSizes::size_2);
@@ -207,7 +220,7 @@ TEST_CASE("t5 AdcHandler returns HandlerError when HAL_ADC_Start fails", "[adc_h
 
     FakeClock clock;
     ADC_HandleTypeDef hadc{};
-    AdcHandler handler(&hadc, 0u, clock);
+    AdcHandler handler(&hadc, 0u, kSamplingTime, clock);
 
     const uint8_t opcode = static_cast<uint8_t>(AdcCmd::Sample);
     MessageHeader hdr = make_header(PayloadSizes::size_2);
@@ -219,4 +232,60 @@ TEST_CASE("t5 AdcHandler returns HandlerError when HAL_ADC_Start fails", "[adc_h
 
     REQUIRE(s == Status::HandlerError);
     REQUIRE(resp_len == 0u);
+}
+
+
+/// t6
+///
+/// Several handlers share one ADC (here channels 8 and 9 on the same handle).
+/// Each SAMPLE must first select the handler's own channel as rank 1, with its
+/// sampling time, before starting the conversion -- otherwise every handler on
+/// the ADC reads whichever channel CubeMX left in rank 1.
+TEST_CASE("t6 AdcHandler SAMPLE selects its own channel as rank 1 before starting", "[adc_handler]")
+{
+    reset_hal_stubs();
+    FakeClock clock;
+    ADC_HandleTypeDef hadc{};
+    AdcHandler ch8(&hadc, 8u, kSamplingTime, clock);
+    AdcHandler ch9(&hadc, 9u, kSamplingTime, clock);
+
+    const uint8_t opcode = static_cast<uint8_t>(AdcCmd::Sample);
+    MessageHeader hdr = make_header(PayloadSizes::size_2);
+    uint8_t resp[16] = {0};
+    uint32_t resp_len = 0u;
+
+    REQUIRE(ch8.handle(hdr, &opcode, resp, sizeof(resp), resp_len) == Status::Ok);
+    REQUIRE(g_hal_adc_config_calls == 1u);
+    REQUIRE(g_hal_adc_config_calls_at_start == 1u);   // selected before HAL_ADC_Start
+    REQUIRE(g_hal_adc_last_config.Channel == 8u);
+    REQUIRE(g_hal_adc_last_config.Rank == 1u);
+    REQUIRE(g_hal_adc_last_config.SamplingTime == kSamplingTime);
+
+    REQUIRE(ch9.handle(hdr, &opcode, resp, sizeof(resp), resp_len) == Status::Ok);
+    REQUIRE(g_hal_adc_config_calls == 2u);
+    REQUIRE(g_hal_adc_config_calls_at_start == 2u);
+    REQUIRE(g_hal_adc_last_config.Channel == 9u);
+    REQUIRE(g_hal_adc_last_config.Rank == 1u);
+}
+
+
+/// t7
+///
+/// If the channel cannot be selected, the handler must fail without starting a
+/// conversion (which would read the wrong channel).
+TEST_CASE("t7 AdcHandler returns HandlerError and does not start when channel selection fails", "[adc_handler]")
+{
+    reset_hal_stubs();
+    g_hal_adc_config_result = HAL_ERROR;
+    FakeClock clock;
+    ADC_HandleTypeDef hadc{};
+    AdcHandler handler(&hadc, 8u, kSamplingTime, clock);
+
+    const uint8_t opcode = static_cast<uint8_t>(AdcCmd::Sample);
+    MessageHeader hdr = make_header(PayloadSizes::size_2);
+    uint8_t resp[16] = {0};
+    uint32_t resp_len = 0u;
+
+    REQUIRE(handler.handle(hdr, &opcode, resp, sizeof(resp), resp_len) == Status::HandlerError);
+    REQUIRE(g_hal_adc_start_calls == 0u);
 }

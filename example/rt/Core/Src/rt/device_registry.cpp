@@ -13,67 +13,181 @@
 #include "main.h"
 #include "adc.h"
 #include "can.h"
-#include "i2c.h"
+#include "dac.h"
+#include "iwdg.h"
 #include "rtc.h"
 #include "spi.h"
+#include "tim.h"
 #include "usart.h"
 #include "rt/communication/scheduler.h"
 #include "rt/system/system_handler.h"
+#include "rt/common/reset_cause.h"
 #include "rt/sub_addresses.h"
 #include "rt/service_hashes.h"
 #include "rt/transports/sys_tick_clock.h"
-#include "rt/transports/uart_frame_transport.h"
+#include "rt/transports/usb_cdc_frame_transport.h"
 #include "rt/devices/adc_handler.h"
 #include "rt/devices/can_handler.h"
+#include "rt/devices/dac_handler.h"
 #include "rt/devices/gpio_input_handler.h"
 #include "rt/devices/gpio_output_handler.h"
-#include "rt/devices/i2c_handler.h"
+#include "rt/devices/pwm_handler.h"
 #include "rt/devices/rtc_handler.h"
 #include "rt/devices/spi_handler.h"
+#include "rt/devices/uart_handler.h"
 
-static UartFrameTransport g_transport(&huart2);
+extern "C" uint8_t CDC_Transmit_FS(uint8_t* buf, uint16_t len);
+static UsbCdcFrameTransport g_transport(CDC_Transmit_FS);
+extern "C" void exhibition_usb_rx(uint8_t const* buf, uint32_t len)
+{
+    g_transport.deposit_rx(buf, len);
+}
 static SysTickClock g_clock;
 static FaultCounter g_fault_counter;
 static OffsetSmoother g_offset_smoother;
-static SystemHandler g_system_handler(10, g_clock, g_fault_counter, g_offset_smoother);
+static CommsWatchdog g_comms_watchdog;
+static SystemHandler g_system_handler(20, g_clock, g_fault_counter,
+                                      g_offset_smoother, g_comms_watchdog);
 
-static AdcHandler g_adc_hadc1_ch1(&hadc1, 1, g_clock);
+static AdcHandler g_adc_hadc1_ch1(&hadc1, ADC_CHANNEL_1, ADC_SAMPLETIME_3CYCLES, g_clock);
+static AdcHandler g_adc_hadc1_ch11(&hadc1, ADC_CHANNEL_11, ADC_SAMPLETIME_3CYCLES, g_clock);
+static AdcHandler g_adc_hadc1_ch8(&hadc1, ADC_CHANNEL_8, ADC_SAMPLETIME_3CYCLES, g_clock);
+static AdcHandler g_adc_hadc1_ch9(&hadc1, ADC_CHANNEL_9, ADC_SAMPLETIME_3CYCLES, g_clock);
+static AdcHandler g_adc_hadc2_ch14(&hadc2, ADC_CHANNEL_14, ADC_SAMPLETIME_3CYCLES, g_clock);
+static AdcHandler g_adc_hadc2_ch15(&hadc2, ADC_CHANNEL_15, ADC_SAMPLETIME_3CYCLES, g_clock);
 static CanHandler g_can_hcan1(&hcan1, g_clock);
-static GpioInputBankHandler g_gpio_in_bank_B(GPIOB, 0x0004, g_clock);
-static GpioInputBankHandler g_gpio_in_bank_D(GPIOD, 0x0020, g_clock);
+static DacHandler g_dac_hdac_ch1(&hdac, DAC_CHANNEL_1, g_clock);
+static GpioInputBankHandler g_gpio_in_bank_A(GPIOA, 0x0001, g_clock);
+static GpioInputBankHandler g_gpio_in_bank_B(GPIOB, 0x4004, g_clock);
+static GpioInputBankHandler g_gpio_in_bank_D(GPIOD, 0x0C20, g_clock);
+static GpioInputBankHandler g_gpio_in_bank_E(GPIOE, 0x0002, g_clock);
 static GpioOutputBankHandler g_gpio_out_bank_C(GPIOC, 0x0001, g_clock);
 static GpioOutputBankHandler g_gpio_out_bank_D(GPIOD, 0xF010, g_clock);
 static GpioOutputBankHandler g_gpio_out_bank_E(GPIOE, 0x0008, g_clock);
-static I2cHandler g_i2c_hi2c1(&hi2c1, g_clock);
+static PwmHandler g_pwm_htim3_ch1(&htim3, TIM_CHANNEL_1, g_clock);
+static PwmHandler g_pwm_htim3_ch2(&htim3, TIM_CHANNEL_2, g_clock);
 static RtcHandler g_rtc(&hrtc);
 static SpiHandler g_spi_hspi1(&hspi1, g_clock);
+static UartHandler g_uart_huart2(&huart2, g_clock);
 
 static RemoteTerminal g_rt(g_transport, g_clock, g_fault_counter);
 
+// Weak default for the optional user hook declared in device_registry.h.
+// A definition in user code replaces it at link time.
+__attribute__((weak)) void rt_user_init(RemoteTerminal& rt)
+{
+    (void)rt;
+}
+
+// Why the MCU last reset: read the RCC reset flags through the HAL, mapping
+// each flag this family defines onto the family-independent ResetCause bits,
+// then clear them so the next boot reports only the next reset.
+static uint32_t capture_reset_cause()
+{
+    uint32_t cause = 0u;
+#if defined(RCC_FLAG_PORRST)
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_PORRST) != 0U) { cause |= ResetCause::kPowerOn; }
+#elif defined(RCC_FLAG_PWRRST)
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_PWRRST) != 0U) { cause |= ResetCause::kPowerOn; }
+#endif
+#if defined(RCC_FLAG_BORRST)
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_BORRST) != 0U) { cause |= ResetCause::kBrownOut; }
+#endif
+#if defined(RCC_FLAG_PINRST)
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_PINRST) != 0U) { cause |= ResetCause::kPin; }
+#endif
+#if defined(RCC_FLAG_SFTRST)
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_SFTRST) != 0U) { cause |= ResetCause::kSoftware; }
+#endif
+#if defined(RCC_FLAG_IWDGRST)
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_IWDGRST) != 0U) { cause |= ResetCause::kIwdg; }
+#elif defined(RCC_FLAG_IWDG1RST)
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_IWDG1RST) != 0U) { cause |= ResetCause::kIwdg; }
+#endif
+#if defined(RCC_FLAG_WWDGRST)
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_WWDGRST) != 0U) { cause |= ResetCause::kWwdg; }
+#elif defined(RCC_FLAG_WWDG1RST)
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_WWDG1RST) != 0U) { cause |= ResetCause::kWwdg; }
+#endif
+#if defined(RCC_FLAG_LPWRRST)
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_LPWRRST) != 0U) { cause |= ResetCause::kLowPower; }
+#elif defined(RCC_FLAG_LPWR1RST)
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_LPWR1RST) != 0U) { cause |= ResetCause::kLowPower; }
+#endif
+#if defined(RCC_FLAG_OBLRST)
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_OBLRST) != 0U) { cause |= ResetCause::kOptionBytes; }
+#endif
+#if defined(RCC_FLAG_FWRST)
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_FWRST) != 0U) { cause |= ResetCause::kFirewall; }
+#endif
+    __HAL_RCC_CLEAR_RESET_FLAGS();
+    return cause;
+}
+
+uint32_t rt_reset_cause()
+{
+    return g_system_handler.reset_cause();
+}
+
 void init_rt()
 {
+    // Record why the MCU reset (and clear the RCC flags) before anything else.
+    g_system_handler.set_reset_cause(capture_reset_cause());
+    // Independent watchdog (enabled in the .ioc): hold it while a debugger
+    // halts the core, so stopping at a breakpoint does not reset the board.
+#if defined(__HAL_DBGMCU_FREEZE_IWDG)
+    __HAL_DBGMCU_FREEZE_IWDG();
+#elif defined(__HAL_DBGMCU_FREEZE_IWDG1)
+    __HAL_DBGMCU_FREEZE_IWDG1();
+#endif
     // Refresh SystemCoreClock from the live PLL config before latching the
     // SysTick reload: the file-scope clock ctor ran pre-PLL (16 MHz default).
     SystemCoreClockUpdate();
     g_clock.sync_from_core_clock();
+    g_system_handler.set_rx_time_source(&g_rt);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::System), &g_system_handler, kServiceHashSystem);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::AdcHadc1Ch1), &g_adc_hadc1_ch1, kServiceHashAdc);
+    g_rt.register_handler(static_cast<uint8_t>(SubAddress::AdcHadc1Ch11), &g_adc_hadc1_ch11, kServiceHashAdc);
+    g_rt.register_handler(static_cast<uint8_t>(SubAddress::AdcHadc1Ch8), &g_adc_hadc1_ch8, kServiceHashAdc);
+    g_rt.register_handler(static_cast<uint8_t>(SubAddress::AdcHadc1Ch9), &g_adc_hadc1_ch9, kServiceHashAdc);
+    g_rt.register_handler(static_cast<uint8_t>(SubAddress::AdcHadc2Ch14), &g_adc_hadc2_ch14, kServiceHashAdc);
+    g_rt.register_handler(static_cast<uint8_t>(SubAddress::AdcHadc2Ch15), &g_adc_hadc2_ch15, kServiceHashAdc);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::CanHcan1), &g_can_hcan1, kServiceHashCan);
+    g_rt.register_handler(static_cast<uint8_t>(SubAddress::DacHdacCh1), &g_dac_hdac_ch1, kServiceHashDac);
+    g_rt.register_handler(static_cast<uint8_t>(SubAddress::GpioInBankA), &g_gpio_in_bank_A, kServiceHashGpioIn);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::GpioInBankB), &g_gpio_in_bank_B, kServiceHashGpioIn);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::GpioInBankD), &g_gpio_in_bank_D, kServiceHashGpioIn);
+    g_rt.register_handler(static_cast<uint8_t>(SubAddress::GpioInBankE), &g_gpio_in_bank_E, kServiceHashGpioIn);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::GpioOutBankC), &g_gpio_out_bank_C, kServiceHashGpioOut);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::GpioOutBankD), &g_gpio_out_bank_D, kServiceHashGpioOut);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::GpioOutBankE), &g_gpio_out_bank_E, kServiceHashGpioOut);
-    g_rt.register_handler(static_cast<uint8_t>(SubAddress::I2cHi2c1), &g_i2c_hi2c1, kServiceHashI2c);
+    g_rt.register_handler(static_cast<uint8_t>(SubAddress::PwmHtim3Ch1), &g_pwm_htim3_ch1, kServiceHashPwm);
+    g_rt.register_handler(static_cast<uint8_t>(SubAddress::PwmHtim3Ch2), &g_pwm_htim3_ch2, kServiceHashPwm);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::Rtc), &g_rtc, kServiceHashRtc);
     g_rt.register_handler(static_cast<uint8_t>(SubAddress::SpiHspi1), &g_spi_hspi1, kServiceHashSpi);
+    g_rt.register_handler(static_cast<uint8_t>(SubAddress::UartHuart2), &g_uart_huart2, kServiceHashUart);
+    // Let user code register its own handlers (no-op unless defined).
+    rt_user_init(g_rt);
+    // Restart the IWDG window so the main loop gets a full timeout before
+    // its first tick_rt().
+    HAL_IWDG_Refresh(&hiwdg);
 }
 
 void tick_rt()
 {
+    // Independent watchdog: refreshed once per pass. A main loop that stops
+    // calling tick_rt() (endless loop, HardFault, Error_Handler) stops the
+    // refresh, and the IWDG resets the MCU.
+    HAL_IWDG_Refresh(&hiwdg);
     g_rt.tick();
     if (g_system_handler.reset_pending()) {
         HAL_Delay(10);
+        HAL_NVIC_SystemReset();
+    }
+    // Communication watchdog: once armed by COMMS_WATCHDOG_ENABLE, a BC
+    // silent for longer than the limit resets the MCU, returning every
+    // peripheral to its power-on / .ioc default state.
+    if (g_comms_watchdog.expired(g_clock.now_ms(), g_rt.last_activity_ms())) {
         HAL_NVIC_SystemReset();
     }
 }

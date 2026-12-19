@@ -13,6 +13,10 @@
 #include "../communication/phase_anchor.h"
 #include "../communication/clock_filter.h"
 #include "../communication/fault_counter.h"
+#include "../communication/comms_watchdog.h"
+#include "../common/reset_cause.h"
+
+class RemoteTerminal;
 
 
 /// @brief Sub-address handler bound to sub-address 1 for project metadata and
@@ -95,6 +99,24 @@
 ///                             current max response frame (resp_buf_max) or if
 ///                             `address + length` would wrap past the 32-bit
 ///                             range, and with 0xE0 on a short payload.
+///   - 0x0C COMMS_WATCHDOG_ENABLE : arms (or re-arms) the communication
+///                             watchdog. Command payload is [opcode, uint32
+///                             limit_ms (LE)]; from then on the BC must send
+///                             some valid traffic at least once every limit_ms
+///                             or the RT main loop resets the MCU (see
+///                             `comms_watchdog.h`). Rejected with a one-byte
+///                             fault 0xE1 if limit_ms is outside
+///                             CommsWatchdog::kMinLimitMs..kMaxLimitMs (the
+///                             watchdog state is left unchanged), and 0xE0 on a
+///                             short payload. resp_payload: 0 (write-ack).
+///   - 0x0D COMMS_WATCHDOG_DISABLE : disarms the communication watchdog. Safe
+///                             to send when already disabled.
+///                             resp_payload: 0 (write-ack).
+///   - 0x0E GET_RESET_CAUSE  : response is why the RT last reset, as the
+///                             family-independent ResetCause bit mask (uint32,
+///                             little-endian; see `reset_cause.h`). The RT main
+///                             code records it once at boot with
+///                             set_reset_cause(); 0 until then.
 /// All sync timestamps and results are expressed in the unit identified by the
 /// command's `units` byte (a negative power of ten; milliseconds == 3).
 /// Any other opcode is reported as a one-byte fault response.
@@ -111,8 +133,12 @@ class SystemHandler : public ISubAddressHandler {
     /// @param smoother Sliding-window estimator that fits the offset-vs-local-tick
     ///        line of successive syncs to recover both the BC offset and the clock
     ///        skew the RT applies via set_bc_discipline(). Must outlive *this.
+    /// @param comms_watchdog Communication watchdog armed / disarmed by
+    ///        COMMS_WATCHDOG_ENABLE / _DISABLE; the RT main loop polls it.
+    ///        Must outlive *this.
     SystemHandler(uint16_t device_count, IClock& clock,
-                  const FaultCounter& fault_counter, OffsetSmoother& smoother);
+                  const FaultCounter& fault_counter, OffsetSmoother& smoother,
+                  CommsWatchdog& comms_watchdog);
 
     Status handle(const MessageHeader& cmd_header,
                   uint8_t const* cmd_payload,
@@ -120,11 +146,28 @@ class SystemHandler : public ISubAddressHandler {
                   uint32_t resp_buf_max,
                   uint32_t& resp_len_out) override;
 
+    /// @brief Take the time-sync receive stamp (T2) from the RemoteTerminal's
+    ///        command-header arrival time instead of the handler entry time.
+    /// @details The header arrives before the intermediate ack and the payload
+    ///          chunk, so stamping there keeps those legs out of the forward
+    ///          path and makes it match the one-leg return path. When unset
+    ///          (nullptr, e.g. a handler driven directly in a unit test), T2
+    ///          falls back to the clock at handler entry.
+    /// @param rt RemoteTerminal this handler is registered with; must outlive *this.
+    void set_rx_time_source(RemoteTerminal const* rt) { m_rx_time_source = rt; }
+
     /// @brief Returns true once a SOFT_RESET command has been processed.
     /// @details The caller must poll this after every tick() and, when true,
     ///          call HAL_Delay(10); HAL_NVIC_SystemReset(); to allow the
     ///          write-ack to clear the transport before the reset fires.
     bool reset_pending() const { return m_reset_pending; }
+
+    /// @brief Record why the MCU last reset, as ResetCause bits. Called once
+    ///        by the generated init_rt(), which reads and clears the RCC flags.
+    void set_reset_cause(uint32_t cause) { m_reset_cause = cause; }
+
+    /// @brief The ResetCause bits recorded by set_reset_cause(); 0 until then.
+    uint32_t reset_cause() const { return m_reset_cause; }
 
     private:
 
@@ -132,7 +175,9 @@ class SystemHandler : public ISubAddressHandler {
     IClock&             m_clock;
     const FaultCounter& m_fault_counter;
     OffsetSmoother&     m_smoother;
+    CommsWatchdog&      m_comms_watchdog;
     SyncState           m_sync;
+    RemoteTerminal const* m_rx_time_source;   ///< Optional T2 source; may be null.
 
     /// @brief Sliding 8-deep min-delay clock filter (NTP-style). Every SYNC_FINAL
     ///        pushes its raw (offset, delay) sample; the lowest-delay sample of the
@@ -157,6 +202,7 @@ class SystemHandler : public ISubAddressHandler {
     OffsetSmoother::Discipline m_last_disc;
 
     bool                m_reset_pending;
+    uint32_t            m_reset_cause;   ///< ResetCause bits; see set_reset_cause().
 };
 
 

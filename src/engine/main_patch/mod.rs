@@ -256,5 +256,49 @@ pub fn patch_main_file(
 }
 
 
+/// Where `main.c` starts the independent watchdog relative to the other
+/// CubeMX peripheral inits. See [`iwdg_init_order`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IwdgInitOrder {
+    /// `main.c` never calls the IWDG init, so the watchdog never starts.
+    Missing,
+    /// The IWDG init is the last `MX_*_Init()` call: the watchdog starts only
+    /// once every other peripheral is up.
+    Last,
+    /// These `MX_*_Init()` calls run after the IWDG has started, in order.
+    FollowedBy(Vec<String>),
+}
+
+
+/// Check where CubeMX `main.c` text calls `init_fn` (e.g. `MX_IWDG_Init`)
+/// among its `MX_*_Init()` calls.
+///
+/// Once started, the IWDG cannot be stopped, so every init that runs after it
+/// eats into its first timeout window before `tick_rt()` starts refreshing it.
+/// Only bare call statements count (`MX_X_Init();` alone on a line); the
+/// prototypes and definitions CubeMX also writes are ignored. Read-only: this
+/// never edits the file.
+pub fn iwdg_init_order(source: &str, init_fn: &str) -> IwdgInitOrder {
+    let calls: Vec<&str> = source
+        .lines()
+        .filter_map(|line| {
+            let call = line.trim().strip_suffix(';')?.trim_end();
+            let name = call.strip_suffix("()")?.trim_end();
+            let is_init = name.starts_with("MX_")
+                && name.ends_with("_Init")
+                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+            is_init.then_some(name)
+        })
+        .collect();
+    match calls.iter().position(|name| *name == init_fn) {
+        None => IwdgInitOrder::Missing,
+        Some(i) if i + 1 == calls.len() => IwdgInitOrder::Last,
+        Some(i) => IwdgInitOrder::FollowedBy(
+            calls[i + 1..].iter().map(|name| name.to_string()).collect(),
+        ),
+    }
+}
+
+
 #[cfg(test)]
 mod tests;
